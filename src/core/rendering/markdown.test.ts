@@ -19,3 +19,43 @@ describe("aside blocks", () => {
     expect(renderMarkdown(":::aside <b>x</b>\nText\n:::")).toContain("&lt;b&gt;x&lt;/b&gt;");
   });
 });
+
+describe("code groups", () => {
+  const group = (body: string) => renderMarkdown(`:::code-group\n${body}\n:::`);
+
+  it("wraps titled fences and keeps every variant in the HTML", () => {
+    const html = group("```python OpenAI\na = 1\n```\n\n```java Spring AI\nint a = 1;\n```");
+
+    expect(html).toContain('<div class="code-group" data-code-group data-default-tab="0">');
+    expect(html).toContain('data-tab-title="OpenAI"');
+    expect(html).toContain('data-tab-title="Spring AI"');
+    expect(html).toContain('<span class="code-block__title">Spring AI</span>');
+    expect(html).toContain('class="hljs language-java"');
+  });
+
+  it("uses the {default} marker and strips it from the title", () => {
+    const html = group("```python OpenAI\na\n```\n```python PydanticAI {default}\nb\n```");
+
+    expect(html).toContain('data-default-tab="1"');
+    expect(html).toContain('data-tab-title="PydanticAI"');
+    expect(html).not.toContain("{default}");
+  });
+
+  it("falls back to the language label as title", () => {
+    expect(group("```ts\na\n```\n```sh\nb\n```")).toContain('data-tab-title="TypeScript"');
+  });
+
+  it("rejects prose, duplicate titles and several defaults", () => {
+    expect(() => group("Some text\n```ts\na\n```")).toThrow(/only fenced code blocks/);
+    expect(() => group("```ts\na\n```\n```ts\nb\n```")).toThrow(/two tabs titled "TypeScript"/);
+    expect(() => group("```ts A {default}\na\n```\n```ts B {default}\nb\n```")).toThrow(/2 tabs as \{default\}/);
+  });
+
+  it("leaves a plain fence untouched", () => {
+    expect(renderMarkdown("```ts\na\n```")).not.toContain("code-block__title");
+  });
+
+  it("hides line numbers from assistive technology", () => {
+    expect(renderMarkdown("```ts\na\n```")).toContain('<pre class="code-block__numbers" aria-hidden="true">');
+  });
+});

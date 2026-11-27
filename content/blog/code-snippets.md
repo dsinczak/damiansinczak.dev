@@ -46,6 +46,30 @@ def for_name(name: str) -> Greeting:
     return Greeting(f"Hello, {name}!")
 ```
 
+## Variants in tabs
+
+:::code-group
+```python OpenAI
+from openai import OpenAI
+
+client = OpenAI()
+response = client.responses.create(model="gpt-4.1", input="Say hello")
+print(response.output_text)
+```
+```python PydanticAI {default}
+from pydantic_ai import Agent
+
+agent = Agent("openai:gpt-4.1")
+print(agent.run_sync("Say hello").output)
+```
+```java Spring AI
+String reply = chatClient.prompt()
+    .user("Say hello")
+    .call()
+    .content();
+```
+:::
+
 ## Shell commands
 
 ```sh

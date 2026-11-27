@@ -81,5 +81,30 @@ describe("feedHtml", () => {
     expect(html).toMatch(/^<p>a<\/p><pre><code class="hljs language-java">[\s\S]*int[\s\S]*<\/code><\/pre>\s*<p>b<\/p>$/);
     expect(html).not.toContain("code-block");
     expect(html).not.toContain("JAVA");
+    expect(html).not.toContain("aria-hidden");
+  });
+
+  it("keeps code-group variants as titled plain blocks without line numbers", () => {
+    const html = feedHtml(renderMarkdown(":::code-group\n```python OpenAI\na = 1\nb = 2\n```\n```java Spring AI\nint a;\n```\n:::"));
+    expect(html).toMatch(/^<p><strong>OpenAI<\/strong> \(python\)<\/p><pre><code[\s\S]*<\/pre><p><strong>Spring AI<\/strong> \(java\)<\/p><pre><code[\s\S]*<\/pre>\s*$/);
+    expect(html).not.toContain("code-group");
+    expect(html).not.toContain("code-block");
+    expect(html).not.toMatch(/\b1\n2\b/);
+  });
+
+  it("lists the default variant of a code group first", () => {
+    const html = feedHtml(renderMarkdown(":::code-group\n```python OpenAI\na\n```\n```python PydanticAI\nb\n```\n```java Spring AI {default}\nc\n```\n:::"));
+    const order = [...html.matchAll(/<strong>([^<]+)<\/strong>/g)].map((match) => match[1]);
+    expect(order).toEqual(["Spring AI", "OpenAI", "PydanticAI"]);
+  });
+
+  it("labels untitled code-group variants with their tab title", () => {
+    const html = feedHtml(renderMarkdown(":::code-group\n```ts\na\n```\n```sh\nb\n```\n:::"));
+    expect(html).toContain("<p><strong>TypeScript</strong> (ts)</p>");
+    expect(html).toContain("<p><strong>Shell</strong> (sh)</p>");
+  });
+
+  it("omits the language for an untitled-language fence title", () => {
+    expect(feedHtml(renderMarkdown("```text Output\nok\n```"))).toContain("<p><strong>Output</strong></p>");
   });
 });

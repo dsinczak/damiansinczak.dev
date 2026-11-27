@@ -96,6 +96,37 @@ Fenced code blocks get syntax highlighting, line numbers, a language label and
 a Copy button. Name the language after the opening fence (` ```java `); an
 unknown or missing language is shown as plain text.
 
+Anything after the language is a title, shown next to the language label:
+` ```java Spring AI `.
+
+## Code variants in tabs
+
+Show alternatives of one snippet - other languages, other libraries - as tabs
+instead of stacking them:
+
+````md
+:::code-group
+```python OpenAI
+...
+```
+```python PydanticAI {default}
+...
+```
+```java Spring AI
+...
+```
+:::
+````
+
+- Each fence's title becomes its tab label; without a title the language name
+  is used. Titles must be unique within a group.
+- `{default}` at the end of the info string selects the tab shown first;
+  without it the first tab is selected. At most one per group.
+- Only fenced code blocks (and blank lines) are allowed inside the group.
+- Groups are independent: switching one never switches another.
+- Without JavaScript and in the RSS feed every variant stays visible, each
+  under its title.
+
 ## Mermaid diagrams
 
 Use a fenced `mermaid` block directly in an article. The build turns it into a

@@ -130,6 +130,58 @@ const dateFormat = new Intl.DateTimeFormat("en", { day: "numeric", month: "short
   // Any click inside closes it: the backdrop, the image or the × button.
   lightbox?.addEventListener("click", () => lightbox.close());
 
+  document.querySelectorAll<HTMLElement>("[data-code-group]").forEach((group, groupIndex) => {
+    const panels = [...group.querySelectorAll<HTMLElement>(":scope > .code-block")];
+    const tablist = document.createElement("div");
+    tablist.className = "code-group__tabs";
+    tablist.setAttribute("role", "tablist");
+
+    const tabs = panels.map((panel, index) => {
+      const tab = document.createElement("button");
+      const id = `code-group-${groupIndex}-${index}`;
+      tab.type = "button";
+      tab.className = "code-group__tab";
+      tab.id = `${id}-tab`;
+      tab.textContent = panel.dataset.tabTitle ?? `Variant ${index + 1}`;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", id);
+      panel.id = id;
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tab.id);
+      panel.tabIndex = 0;
+      tablist.append(tab);
+      return tab;
+    });
+
+    function select(index: number, focus = false) {
+      tabs.forEach((tab, tabIndex) => {
+        const selected = tabIndex === index;
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        panels[tabIndex].hidden = !selected;
+      });
+      if (focus) tabs[index].focus();
+    }
+
+    tablist.addEventListener("click", (event) => {
+      const index = tabs.indexOf((event.target as Element).closest<HTMLButtonElement>("[role=tab]")!);
+      if (index >= 0) select(index);
+    });
+    // WAI-ARIA tabs pattern: arrows wrap around, Home/End jump; selection follows focus.
+    tablist.addEventListener("keydown", (event) => {
+      const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      const next = { ArrowRight: current + 1, ArrowLeft: current - 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (current < 0 || next === undefined) return;
+      event.preventDefault();
+      select((next + tabs.length) % tabs.length, true);
+    });
+
+    group.prepend(tablist);
+    group.classList.add("code-group--tabbed");
+    const defaultTab = Number(group.dataset.defaultTab);
+    select(defaultTab >= 0 && defaultTab < tabs.length ? defaultTab : 0);
+  });
+
   document.addEventListener("click", async (event) => {
     const button = (event.target as Element).closest<HTMLButtonElement>("[data-copy-code]");
     const code = button?.closest(".code-block")?.querySelector("code");
