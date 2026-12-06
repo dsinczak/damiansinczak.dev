@@ -8,6 +8,9 @@ public/*.pdf
 .astro-dev*.log
 coverage/
 .DS_Store
+.env
+.venv/
+__pycache__/
 
 # Generated on every build from content/profile.md and src/assets/web/ds-mark.svg.
 # Committing them would let them drift from the content they are derived from.
