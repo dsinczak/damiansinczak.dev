@@ -269,4 +269,70 @@ void main() throws Exception {
 
 :::
 
-The example above, I hope, demonstrates quite clearly - albeit through a trivial case - that there is nothing magical about an agent; it is simply a loop, the construction of an API request, and the appropriate handling of the response. I don’t know about you, but when I first grasped this, I felt quite disappointed (not that I don’t appreciate what agent frameworks accomplish; far from it) by the complete absence of even a tiny sprinkle of magic dust.
+The example above, I hope, demonstrates quite clearly - albeit through a trivial case - that there is nothing magical about an agent; it is simply a loop, the construction of an API request, and the appropriate handling of the response. I don’t know about you, but when I first grasped this, I felt quite disappointed (not that I don’t appreciate what agent frameworks accomplish; far from it) by the complete absence of even a tiny sprinkle of magic dust. With this foundation in place, you can begin building further layers of abstraction—adding more tools, sub-agents (which are, in practice, also tools), skills (essentially a portion of the context that we control within the message list), RAG (another type of tool), or handoffs (summaries of the context passed to another actor). I plan to address each of these terms in future posts; for now, I hope this example helps you "flip a switch" in your mind, allowing you to grasp the fundamentals. For me, this was a turning point—it became clear that every complex-sounding term ultimately boils down to how you define your tools and manage your messages (i.e., the context itself).
+
+:::aside Where is my session
+
+jjjj
+
+:::
+
+## Now answer me, demon
+
+Now that we’ve got the exorcism behind us and have called the demon by its name, we can share a few observations - since you’ve surely already made some of your own.
+
+![Demon interrogating](./i-know-your-name-agent-loop/demon_interrogation.gif)
+
+### Prompt Control
+
+We do not control the prompt; While we have control over the session content (i.e., the messages) and the tool definitions, we do not actually have control over the prompt itself or its structure; in fact, we don’t even know what the prompt looks like or what is added to it (i.e., how our input is processed). So we decide what goes in, but the provider decides how it's laid out, what gets added around it, and what the model actually reads.
+
+:::aside Harmony format
+
+Harmony is the prompt format OpenAI's open-weight `gpt-oss` models were trained on. Because those weights are public, OpenAI had to publish it, and it is the closest look we get at what happens to our JSON between the HTTP request and the model's input. Every message becomes `<|start|>{header}<|message|>{content}<|end|>`. The provider's own `system` message (identity, knowledge cutoff, current date, reasoning effort) sits above our instructions, which go into a `developer` message. Tool schemas are rewritten as TypeScript-like declarations. The model's hidden reasoning goes to an `analysis` channel, and the user-facing answer goes to `final`. The details are in the [OpenAI Harmony guide](https://developers.openai.com/cookbook/articles/openai-harmony) and the [openai/harmony](https://github.com/openai/harmony) renderer on GitHub.
+
+This is roughly what our order conversation looks like at the moment the model produces its final answer (line breaks added for readability):
+
+```text Harmony
+<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.
+Knowledge cutoff: 2024-06
+Current date: 2026-12-15
+
+Reasoning: low
+
+# Valid channels: analysis, commentary, final. Channel must be included for every message.
+Calls to these tools must go to the commentary channel: 'functions'.<|end|>
+<|start|>developer<|message|># Tools
+
+## functions
+
+namespace functions {
+
+// Returns the delivery status of an order
+type get_order_status = (_: {
+order_id: string,
+}) => any;
+
+} // namespace functions<|end|>
+<|start|>user<|message|>Where is my order 12345?<|end|>
+<|start|>assistant<|channel|>analysis<|message|>User asks about order 12345. Use get_order_status.<|end|>
+<|start|>assistant<|channel|>commentary to=functions.get_order_status <|constrain|>json<|message|>{"order_id":"12345"}<|call|>
+<|start|>functions.get_order_status to=assistant<|channel|>commentary<|message|>Order 12345: shipped, arrives tomorrow<|end|>
+<|start|>assistant<|channel|>final<|message|>Order 12345 has shipped and is expected to arrive tomorrow.<|return|>
+```
+
+Our whole carefully structured request - the `messages` list, the `tools` JSON Schema, the `tool_call_id` - flattens into a single string. The model never sees JSON at all, only this.
+
+:::
+
+- **How tools are rendered.** Our JSON Schema probably doesn't reach the model as JSON. In Harmony format, tools are rewritten as TypeScript-like declarations:
+
+  ```typescript
+    namespace functions {
+    // Returns the delivery status of an order
+    type get_order_status = (_: { order_id: string }) => any;
+    }
+  ```
+
+- **What gets added.** Providers can put their own text in front of ours: a top-level system message with the date, knowledge cutoff, reasoning settings and safety rules. In Harmony that's a separate system role that sits above your developer message. So what you think of as "your system prompt" isn't actually at the top.
+- **Reasoning tokens.** The model writes its own hidden text between turns. That text is also part of the context, and you can't read it.
