@@ -58,6 +58,20 @@ export async function prepareBlogAssets(workspaceRoot = process.cwd()): Promise<
   await prepareMermaidDiagrams(sourceDirectory, outputDirectory);
 }
 
+/**
+ * Dev-time variant of prepareBlogAssets: nothing is deleted and only diagrams
+ * without an SVG yet are rendered. Diagram filenames are content hashes, so an
+ * existing SVG is always up to date.
+ */
+export async function refreshBlogAssets(workspaceRoot = process.cwd()): Promise<void> {
+  const sourceDirectory = path.resolve(workspaceRoot, blogDirectory);
+  const outputDirectory = path.resolve(workspaceRoot, blogAssetsDirectory);
+  if (!fs.existsSync(sourceDirectory)) return;
+
+  copyAssets(sourceDirectory, outputDirectory);
+  await prepareMermaidDiagrams(sourceDirectory, outputDirectory, true);
+}
+
 function findMarkdownFiles(directory: string): string[] {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = path.join(directory, entry.name);
@@ -97,7 +111,8 @@ function parseBlogPost(sourcePath: string, sourceDirectory: string): BlogPost {
       rewriteLocalLinks(
         expandImages(replaceMermaidFences(parsed.content, sourcePath, sourceDirectory), sourcePath, sourceDirectory),
         sourcePath,
-        sourceDirectory
+        sourceDirectory,
+        metadata.data.draft
       )
     )
   };
@@ -224,13 +239,14 @@ function replaceMermaidFences(markdown: string, sourcePath: string, sourceDirect
   });
 }
 
-async function prepareMermaidDiagrams(sourceDirectory: string, outputDirectory: string): Promise<void> {
+async function prepareMermaidDiagrams(sourceDirectory: string, outputDirectory: string, onlyMissing = false): Promise<void> {
   for (const sourcePath of findMarkdownFiles(sourceDirectory)) {
     const content = matter(fs.readFileSync(sourcePath, "utf8")).content;
     const diagrams = diagramsIn(content, sourcePath, sourceDirectory);
 
     for (const diagram of diagrams) {
       const outputPath = path.join(outputDirectory, "diagrams", diagram.filename) as `${string}.svg`;
+      if (onlyMissing && fs.existsSync(outputPath)) continue;
       fs.mkdirSync(path.dirname(outputPath), { recursive: true });
       await renderDiagram(diagram.code, outputPath);
     }
@@ -308,9 +324,32 @@ async function renderDiagram(code: string, outputPath: `${string}.svg`): Promise
  * Markdown files are authored relative to their own folder. Published files live
  * under /blog-assets with the same directory structure, so the author never has
  * to learn a separate web path for images, downloads, or other attachments.
+ * Links to other articles (`other-post.md#section`) become their /blog/<slug>/ URL.
  */
-function rewriteLocalLinks(markdown: string, sourcePath: string, sourceDirectory: string): string {
-  return markdown.replace(/(!?\[[^\]]*\]\()([^\s)]+)([^)]*\))/g, (_, opening, href, closing) => {
-    return `${opening}${publicAssetPath(href, sourcePath, sourceDirectory) ?? href}${closing}`;
+function rewriteLocalLinks(markdown: string, sourcePath: string, sourceDirectory: string, isDraft: boolean): string {
+  return markdown.replace(/(!?\[[^\]]*\]\()([^\s)]+)([^)]*\))/g, (_, opening: string, href: string, closing: string) => {
+    const postHref = opening.startsWith("!") ? undefined : postUrl(href, sourcePath, sourceDirectory, isDraft);
+    return `${opening}${postHref ?? publicAssetPath(href, sourcePath, sourceDirectory) ?? href}${closing}`;
   });
+}
+
+/** /blog/<slug>/ URL for a relative link to another article, or undefined when the link is not a .md file. */
+function postUrl(href: string, sourcePath: string, sourceDirectory: string, isDraft: boolean): string | undefined {
+  const hashIndex = href.indexOf("#");
+  const target = hashIndex === -1 ? href : href.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? "" : href.slice(hashIndex);
+  if (!/\.md$/i.test(target) || /^(?:[a-z][a-z\d+.-]*:|\/)/i.test(target)) return undefined;
+
+  const file = path.relative(process.cwd(), sourcePath);
+  const absoluteTarget = path.resolve(path.dirname(sourcePath), target);
+  const relativeTarget = path.relative(path.resolve(sourceDirectory), absoluteTarget);
+
+  if (relativeTarget.startsWith("..") || path.isAbsolute(relativeTarget) || !fs.existsSync(absoluteTarget)) {
+    throw new Error(`Broken article link "${href}" in ${file}: no such article in ${blogDirectory}`);
+  }
+  if (!isDraft && matter(fs.readFileSync(absoluteTarget, "utf8")).data.draft === true) {
+    throw new Error(`Published article ${file} links to draft "${href}"`);
+  }
+
+  return `/blog/${relativeTarget.replace(/\\/g, "/").replace(/\.md$/i, "")}/${hash}`;
 }

@@ -18,6 +18,10 @@ Your article content in Markdown starts here.
 Posts are ordered by `publishedAt`, newest first. Add `draft: true` to keep an
 article out of the public post list and generated site.
 
+While `npm run dev` is running, saving any file under `content/blog/` (an
+article, an image, a new Mermaid diagram) refreshes the page in the browser; no
+restart needed.
+
 ## Images and attachments
 
 Folders are supported. Keep an article's images or other linked files anywhere
@@ -32,6 +36,18 @@ article file:
 On build, every non-Markdown file is copied to `/blog-assets/` with the same
 folder structure. Local Markdown links are automatically rewritten to that
 public path.
+
+## Links to other articles
+
+Link to another article by its `.md` file, relative to the current article:
+
+```md
+[Previous part](./i-know-your-name-agent-loop.md)
+```
+
+On build the link becomes the article URL (`/blog/i-know-your-name-agent-loop/`),
+so it works both in your editor or on GitHub and on the site. The build fails if
+the target file does not exist, or if a published article links to a draft.
 
 ## Light and dark images
 

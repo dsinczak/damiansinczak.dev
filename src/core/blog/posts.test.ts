@@ -99,3 +99,49 @@ describe("image alignment and margin", () => {
     expect(() => styleOf(attributes)).toThrow();
   });
 });
+
+describe("links to other articles", () => {
+  function writePosts(posts: Record<string, string>): Record<string, string> {
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "blog-test-"));
+    const blog = path.join(workspace, "content/blog");
+    for (const [name, content] of Object.entries(posts)) {
+      fs.mkdirSync(path.dirname(path.join(blog, name)), { recursive: true });
+      fs.writeFileSync(path.join(blog, name), content);
+    }
+    return Object.fromEntries(getBlogPosts(workspace).map((post) => [post.slug, post.html]));
+  }
+
+  it("rewrites a relative .md link to the article URL", () => {
+    const html = writePosts({ "a.md": frontmatter + "[Prev](b.md)", "b.md": frontmatter })["a"];
+
+    expect(html).toContain('<a href="/blog/b/">Prev</a>');
+  });
+
+  it("keeps the anchor and resolves nested folders", () => {
+    const html = writePosts({ "a.md": frontmatter + "[Prev](./series/b.md#loop)", "series/b.md": frontmatter })["a"];
+
+    expect(html).toContain('<a href="/blog/series/b/#loop">Prev</a>');
+  });
+
+  it("fails on a link to a missing article", () => {
+    expect(() => writePosts({ "a.md": frontmatter + "[Prev](missing.md)" })).toThrow(/Broken article link/);
+  });
+
+  it("fails when a published article links to a draft", () => {
+    const draft = frontmatter.replace("---\n", "---\ndraft: true\n");
+
+    expect(() => writePosts({ "a.md": frontmatter + "[Prev](b.md)", "b.md": draft })).toThrow(/links to draft/);
+  });
+
+  it("lets a draft link to another draft", () => {
+    const draft = frontmatter.replace("---\n", "---\ndraft: true\n");
+
+    expect(writePosts({ "a.md": draft + "[Prev](b.md)", "b.md": draft })["a"]).toContain('<a href="/blog/b/">Prev</a>');
+  });
+
+  it("leaves external .md links alone", () => {
+    const html = writePosts({ "a.md": frontmatter + "[Skill](https://github.com/x/y/SKILL.md)" })["a"];
+
+    expect(html).toContain('<a href="https://github.com/x/y/SKILL.md">Skill</a>');
+  });
+});
