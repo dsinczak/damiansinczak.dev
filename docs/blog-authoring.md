@@ -115,13 +115,24 @@ unknown or missing language is shown as plain text.
 Anything after the language is a title, shown next to the language label:
 ` ```java Spring AI `.
 
+Cap tall snippets so the code pane scrolls while the header and Copy button stay
+in view:
+
+````md
+```python Orders {max-height=420px}
+...
+```
+````
+
+Lengths use `px`, `rem`, `em`, `vh` or `dvh`; a bare number means pixels.
+
 ## Code variants in tabs
 
 Show alternatives of one snippet - other languages, other libraries - as tabs
 instead of stacking them:
 
 ````md
-:::code-group
+:::code-group {max-height=420px}
 ```python OpenAI
 ...
 ```
@@ -138,6 +149,8 @@ instead of stacking them:
   is used. Titles must be unique within a group.
 - `{default}` at the end of the info string selects the tab shown first;
   without it the first tab is selected. At most one per group.
+- Optional `{max-height=...}` on `:::code-group` caps every tab's code pane
+  (an individual fence can still override it with its own `{max-height=...}`).
 - Only fenced code blocks (and blank lines) are allowed inside the group.
 - Groups are independent: switching one never switches another.
 - Without JavaScript and in the RSS feed every variant stays visible, each

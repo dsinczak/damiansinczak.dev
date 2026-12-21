@@ -107,4 +107,11 @@ describe("feedHtml", () => {
   it("omits the language for an untitled-language fence title", () => {
     expect(feedHtml(renderMarkdown("```text Output\nok\n```"))).toContain("<p><strong>Output</strong></p>");
   });
+
+  it("strips max-height scroll wrappers from code blocks and code groups in the feed", () => {
+    const html = feedHtml(renderMarkdown(":::code-group {max-height=420px}\n```python Python\na = 1\n```\n```java Java\nint a = 1;\n```\n:::"));
+    expect(html).not.toContain("max-height");
+    expect(html).not.toContain("code-block");
+    expect(html).toContain("<p><strong>Python</strong></p>");
+  });
 });
