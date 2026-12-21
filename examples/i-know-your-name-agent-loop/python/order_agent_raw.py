@@ -1,3 +1,12 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = [
+#     "httpx>=0.29.0",
+#     "python-dotenv>=1.2.4",
+# ]
+# ///
+
 import json
 import os
 from pathlib import Path

@@ -1,3 +1,12 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = [
+#     "pydantic-ai-slim[openai]>=2.79.0",
+#     "python-dotenv>=1.2.4",
+# ]
+# ///
+
 from pathlib import Path
 
 from dotenv import load_dotenv

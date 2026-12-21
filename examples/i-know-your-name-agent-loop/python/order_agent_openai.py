@@ -1,3 +1,12 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = [
+#     "openai-agents>=0.26.2",
+#     "python-dotenv>=1.2.4",
+# ]
+# ///
+
 from pathlib import Path
 
 from agents import Agent, Runner, function_tool
