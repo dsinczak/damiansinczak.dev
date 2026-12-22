@@ -548,7 +548,7 @@ Tracking number: **1Z999AA10123456784**
 
 Such a conversation can, of course, last much longer; a client might ask the agent about other orders and their specific details, or issue new tasks related to them. The agent itself might utilize a broader array of tools - perhaps via MCP - accessing skills, logs, or whatever else is necessary to address the client's needs. We cannot predict what might unfold, nor do we know what the client might request or what tools the agent might employ in response; however, we do know that every subsequent interaction adds another piece to the message history - a list that is sent to the LLM, over and over again, within a loop. Thus, the analogy to a "gluttonous demon" in the section title is not entirely unfounded. The agent will continue to accumulate messages until it eventually exceeds the context window (maximum token limit) the LLM can handle, effectively tearing itself to shreds... well, perhaps not quite - in reality, we would simply receive an error code from the provider's API.
 
-Of course, before our "demon" becomes overstuffed, it will also start to lose its wits. Without going into too much detail (as that’s a topic for another post), the more tokens we feed into it, the higher the probability that its responses will become less accurate. The collective wisdom of LLM users online has empirically determined that a 40% utilization of the context window is the "sweet spot." Beyond this point, people notice a progressive degradation in the quality of the responses (I recommend searching Google for phrases like `"context window" "40%" budget OR cap OR threshold LLM agent` if you’d like to learn more).
+Of course, before our "demon" becomes overstuffed, it will also start to lose its wits. Without going into too much detail (as that’s a topic for another post), the more tokens we feed into it, the higher the probability that its responses will become less accurate. The collective wisdom of LLM users online has empirically determined that a 40% utilization of the context window is the "sweet spot". Beyond this point, people notice a progressive degradation in the quality of the responses (I recommend searching Google for phrases like `"context window" "40%" budget OR cap OR threshold LLM agent` if you’d like to learn more).
 
 :::aside Why did Python eat ~740 more tokens than Java?
 If you compare the two summary lines, you might notice something odd: same model, same two questions, same 5 calls, same 11 messages - yet Python shipped **5,094** prompt tokens while Java shipped **4,357** (about **17% more**). Two invisible serialization details are to blame:
@@ -843,3 +843,1084 @@ Notice that each scratchpad cleanup removed `4` messages - two `assistant -> too
 
 ### Rewinding context to a checkpoint
 
+Most advanced agents, in addition to having a context and the rules that govern it, also possess an internal state that - to a greater or lesser extent - assists them in their current tasks. This could take the form of an internal memory, such as a to-do list, from which the agent crosses off completed tasks one by one. Or it could be an operating mode flag (`plan` vs `edit`), a session permission allowlist, or a ledger of files the agent has already read (and their timestamps) so it doesn't blindly overwrite edits you just made in your IDE. Another feature that caught my interest (which I first encountered in GitHub Copilot) is the checkpoint mechanism, a simplified version of which we will now implement. 
+
+:::code-group
+
+```python Python
+class OrderAgent:
+    def __init__(self, system_prompt: str) -> None:
+        self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
+        self.checkpoints: list[tuple[str, int]] = []  # internal state: [(label, len(messages))]
+
+    def save_checkpoint(self, label: str) -> int:
+        cp_id = len(self.checkpoints)
+        self.checkpoints.append((label, len(self.messages)))
+        print(f"\n[checkpoint #{cp_id} saved] {label!r} -> message index {len(self.messages)}")
+        return cp_id
+
+    def rewind(self, cp_id: int) -> None:
+        label, cutoff = self.checkpoints[cp_id]
+        dropped = len(self.messages) - cutoff
+        del self.messages[cutoff:]           # <-- truncate context back to checkpoint
+        del self.checkpoints[cp_id + 1 :]    # <-- keep internal checkpoint list in sync
+        print(f"\n[rewind -> checkpoint #{cp_id} {label!r}] dropped {dropped} messages; context now {len(self.messages)} messages")
+
+    def ask(self, user_input: str) -> str:
+        self.messages.append({"role": "user", "content": user_input})
+
+        for _ in range(10):
+            response = client.chat.completions.parse(
+                model=MODEL,
+                messages=self.messages,
+                tools=TOOLS,
+                parallel_tool_calls=False,
+                reasoning_effort="none",
+            )
+            log_call(self.messages, response)
+
+            message = response.choices[0].message
+            self.messages.append(to_clean_dict(message))
+
+            if not message.tool_calls:
+                return message.content or ""
+
+            for call in message.tool_calls:
+                result = call.function.parsed_arguments.execute()
+                self.messages.append({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": result,
+                })
+
+        raise RuntimeError("Agent exceeded max iterations")
+
+
+if __name__ == "__main__":
+    agent = OrderAgent("You are a concise order support assistant. Customer ID is CUST-42.")
+    cp_initial = agent.save_checkpoint("initial")
+
+    # 1. Diagnose the delayed order, then bookmark that clean state
+    q1 = "Which of my orders is delayed, and what is the exact reason?"
+    print(f"\n>>> USER: {q1}")
+    print(f"\n<<< AGENT: {agent.ask(q1)}")
+    cp_after_delay = agent.save_checkpoint("after_delay_check")
+
+    # 2. Go down a noisy tangent inspecting two delivered orders (~1,500 tokens of scan logs)
+    q2 = "Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered."
+    print(f"\n>>> USER (noisy tangent): {q2}")
+    print(f"\n<<< AGENT: {agent.ask(q2)}")
+    agent.save_checkpoint("after_delivered_tangent")
+    print(f"Active checkpoints before rewind: {agent.checkpoints}")
+
+    # 3. Rewind back to `cp_after_delay` -> prove the tangent vanished from memory
+    agent.rewind(cp_after_delay)
+    print(f"Active checkpoints after rewind:  {agent.checkpoints}")
+
+    q3 = "Which orders have we already inspected in detail in this conversation?"
+    print(f"\n>>> USER (branch B from checkpoint #{cp_after_delay}): {q3}")
+    print(f"\n<<< AGENT: {agent.ask(q3)}")
+
+    # 4. Rewind to the same checkpoint again (or even #0!) and take the real follow-up branch
+    agent.rewind(cp_after_delay)
+    q4 = "And when is my USB-C Dock arriving?"
+    print(f"\n>>> USER (branch C from checkpoint #{cp_after_delay}): {q4}")
+    print(f"\n<<< AGENT: {agent.ask(q4)}")
+
+    print_context(agent.messages, "Final context after branched turn")
+    print_summary(agent.messages)
+```
+
+```java Java
+record Checkpoint(String label, int messageIndex) {}
+
+class OrderAgent {
+    private static final String MODEL = "gpt-5.6-luna";
+
+    private final OpenAIClient client;
+    private final List<ChatCompletionMessageParam> messages = new ArrayList<>();
+    private final List<Checkpoint> checkpoints = new ArrayList<>();
+
+    OrderAgent(OpenAIClient client, String systemPrompt) {
+        this.client = client;
+        this.messages.add(Helpers.systemMessage(systemPrompt));
+    }
+
+    List<ChatCompletionMessageParam> messages() {
+        return messages;
+    }
+
+    List<Checkpoint> checkpoints() {
+        return List.copyOf(checkpoints);
+    }
+
+    int saveCheckpoint(String label) {
+        int cpId = checkpoints.size();
+        checkpoints.add(new Checkpoint(label, messages.size()));
+        IO.println("\n[checkpoint #" + cpId + " saved] '" + label + "' -> message index " + messages.size());
+        return cpId;
+    }
+
+    void rewind(int cpId) {
+        Checkpoint cp = checkpoints.get(cpId);
+        int dropped = messages.size() - cp.messageIndex();
+        messages.subList(cp.messageIndex(), messages.size()).clear(); // <-- truncate context tail
+        checkpoints.subList(cpId + 1, checkpoints.size()).clear();    // <-- drop future checkpoints
+        IO.println("\n[rewind -> checkpoint #" + cpId + " '" + cp.label() + "'] dropped "
+                + dropped + " messages; context now " + messages.size() + " messages");
+    }
+
+    String ask(String userInput) {
+        messages.add(Helpers.userMessage(userInput));
+
+        for (int step = 0; step < 10; step++) {
+            var params = Orders.registerTools(ChatCompletionCreateParams.builder())
+                    .model(MODEL)
+                    .messages(messages)
+                    .parallelToolCalls(false)
+                    .reasoningEffort(ReasoningEffort.NONE)
+                    .build();
+
+            var response = client.chat().completions().create(params);
+            Helpers.logCall(messages, response);
+
+            var message = response.choicesOrThrow().getFirst().messageOrThrow();
+            messages.add(Helpers.assistantMessage(message));
+
+            var toolCalls = message.toolCalls().orElse(List.of());
+            if (toolCalls.isEmpty()) {
+                return message.content().orElse("");
+            }
+
+            for (var call : toolCalls) {
+                String result = Orders.execute(call);
+                messages.add(Helpers.toolMessage(call.asFunction().idOrThrow(), result));
+            }
+        }
+
+        throw new IllegalStateException("Agent exceeded max iterations");
+    }
+}
+
+void main() {
+    var env = Dotenv.configure().directory("..").load();
+    OpenAIClient client = OpenAIOkHttpClient.builder()
+            .apiKey(env.get("OPENAI_API_KEY"))
+            .build();
+
+    var agent = new OrderAgent(client, "You are a concise order support assistant. Customer ID is CUST-42.");
+    agent.saveCheckpoint("initial");
+
+    // 1. Diagnose the delayed order, then bookmark that clean state
+    String q1 = "Which of my orders is delayed, and what is the exact reason?";
+    IO.println("\n>>> USER: " + q1);
+    IO.println("\n<<< AGENT: " + agent.ask(q1));
+    int cpAfterDelay = agent.saveCheckpoint("after_delay_check");
+
+    // 2. Go down a noisy tangent inspecting two delivered orders
+    String q2 = "Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.";
+    IO.println("\n>>> USER (noisy tangent): " + q2);
+    IO.println("\n<<< AGENT: " + agent.ask(q2));
+    agent.saveCheckpoint("after_delivered_tangent");
+    IO.println("Active checkpoints before rewind: " + agent.checkpoints());
+
+    // 3. Rewind back to `cpAfterDelay` -> prove the tangent vanished from memory
+    agent.rewind(cpAfterDelay);
+    IO.println("Active checkpoints after rewind:  " + agent.checkpoints());
+
+    String q3 = "Which orders have we already inspected in detail in this conversation?";
+    IO.println("\n>>> USER (branch B from checkpoint #" + cpAfterDelay + "): " + q3);
+    IO.println("\n<<< AGENT: " + agent.ask(q3));
+
+    // 4. Rewind to the same checkpoint again and take the real follow-up branch
+    agent.rewind(cpAfterDelay);
+    String q4 = "And when is my USB-C Dock arriving?";
+    IO.println("\n>>> USER (branch C from checkpoint #" + cpAfterDelay + "): " + q4);
+    IO.println("\n<<< AGENT: " + agent.ask(q4));
+
+    Helpers.printContext(agent.messages(), "Final context after branched turn");
+    Helpers.printSummary(agent.messages());
+}
+```
+
+:::
+
+The scenario that the agent executes is quite simple, because a "checkpoint" is nothing more than recording the current length of the `messages` list in our internal state, and "rewinding" just chops off every message added after that index. In the run itself, the agent diagnoses our delayed order, saves a checkpoint, and then wanders down a noisy detour inspecting two already-delivered orders (`ORD-101` and `ORD-104`). From there, we rewind back to that saved checkpoint twice - first asking which orders were inspected (to prove the detour vanished from its memory), and then rewinding again to ask our real follow-up about the USB-C Dock on a clean slate. Below we can see how the agent's context evolves through these branched interactions.
+
+:::code-group {max-height=600px}
+
+```text Python agent run log
+[checkpoint #0 saved] 'initial' -> message index 1
+
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=266 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=423 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1191 (cached=1188), completion_tokens=87 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+
+<<< AGENT: Your delayed order is:
+
+- **ORD-102 — 27-inch Monitor**
+- **Exact reason:** Customs placed it on hold because the **commercial invoice is missing the buyer’s tax ID (EORI/NIP)**.
+- **Location:** Leipzig-Customs-Gateway bonded warehouse
+- **Carrier:** FedEx Freight
+- **Last update:** December 20, 2026 at 08:30 UTC
+
+[checkpoint #1 saved] 'after_delay_check' -> message index 7
+
+>>> USER (noisy tangent): Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.
+
+=== LLM Call #4 | sending 8 messages | prompt_tokens=1305 (cached=1188), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [7] user: 'Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.'
+
+=== LLM Call #5 | sending 10 messages | prompt_tokens=1955 (cached=1302), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [7] user: 'Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(sF8LTR) -> {"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered", "carrier": {...
+
+=== LLM Call #6 | sending 12 messages | prompt_tokens=2610 (cached=1952), completion_tokens=93 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [7] user: 'Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(sF8LTR) -> {"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered", "carrier": {...
+  [10] assistant -> tool_calls([GetOrderHistory])
+  [11] tool(4SuX2H) -> {"order_id": "ORD-104", "item": "Ergonomic Mouse", "status": "delivered", "carrier": {"nam...
+
+<<< AGENT: - **ORD-101 — Mechanical Keyboard:** Delivered by **DHL Express** to the **destination** on **December 19 at 14:05 UTC**. It was **signed for at the front desk**.
+
+- **ORD-104 — Ergonomic Mouse:** Delivered by **InPost** to a **parcel locker** on **December 18 at 11:20 UTC**. It was **collected by the recipient**.
+
+[checkpoint #2 saved] 'after_delivered_tangent' -> message index 13
+Active checkpoints before rewind: [('initial', 1), ('after_delay_check', 7), ('after_delivered_tangent', 13)]
+
+[rewind -> checkpoint #1 'after_delay_check'] dropped 6 messages; context now 7 messages
+Active checkpoints after rewind:  [('initial', 1), ('after_delay_check', 7)]
+
+>>> USER (branch B from checkpoint #1): Which orders have we already inspected in detail in this conversation?
+
+=== LLM Call #7 | sending 8 messages | prompt_tokens=1297 (cached=1188), completion_tokens=28 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [7] user: 'Which orders have we already inspected in detail in this conversation?'
+
+<<< AGENT: We inspected **ORD-102 — 27-inch Monitor** in detail, including its full shipping history and customs hold reason.
+
+[rewind -> checkpoint #1 'after_delay_check'] dropped 2 messages; context now 7 messages
+
+>>> USER (branch C from checkpoint #1): And when is my USB-C Dock arriving?
+
+=== LLM Call #8 | sending 8 messages | prompt_tokens=1294 (cached=1188), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+
+=== LLM Call #9 | sending 10 messages | prompt_tokens=1970 (cached=1291), completion_tokens=41 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(txToL3) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+
+<<< AGENT: Your **USB-C Dock (ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s currently in transit to the local delivery depot via UPS.
+
+=== Final context after branched turn (11 messages) ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(BveL2w) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(3dl6Mb) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(txToL3) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+  [10] assistant: 'Your **USB-C Dock (ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s curren...'
+
+--- Summary: final list has 11 messages, and across 9 calls we shipped 12311 prompt tokens total. ---
+```
+
+```text Java agent run log
+[checkpoint #0 saved] 'initial' -> message index 1
+
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=219 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=347 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1013 (cached=0), completion_tokens=80 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+
+<<< AGENT: Your delayed order is:
+
+- **Order:** ORD-102 — 27-inch Monitor  
+- **Exact reason:** **Customs hold because the commercial invoice is missing the buyer’s tax ID (EORI/NIP).**  
+- **Location:** Leipzig-Customs-Gateway bonded warehouse  
+- **Carrier:** FedEx Freight (AWB **FDX-99201445**)
+
+[checkpoint #1 saved] 'after_delay_check' -> message index 7
+
+>>> USER (noisy tangent): Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.
+
+=== LLM Call #4 | sending 8 messages | prompt_tokens=1120 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** **...'
+  [7] user: 'Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.'
+
+=== LLM Call #5 | sending 10 messages | prompt_tokens=1676 (cached=1117), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** **...'
+  [7] user: 'Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(tU5hJR) -> {"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered","carrier":{"name":"...
+
+=== LLM Call #6 | sending 12 messages | prompt_tokens=2237 (cached=1673), completion_tokens=99 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** **...'
+  [7] user: 'Inspect the full history of ORD-101 and ORD-104 and tell me how each was delivered.'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(tU5hJR) -> {"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered","carrier":{"name":"...
+  [10] assistant -> tool_calls([GetOrderHistory])
+  [11] tool(ckYGbn) -> {"orderId":"ORD-104","item":"Ergonomic Mouse","status":"delivered","carrier":{"name":"InPo...
+
+<<< AGENT: - **ORD-101 — Mechanical Keyboard:** Delivered by **DHL Express** to the destination on **December 19, 2026 at 14:05 UTC**. It was **signed for at the front desk**.
+- **ORD-104 — Ergonomic Mouse:** Delivered by **InPost** to a **parcel locker** on **December 18, 2026 at 11:20 UTC**. It was **collected by the recipient**.
+
+[checkpoint #2 saved] 'after_delivered_tangent' -> message index 13
+Active checkpoints before rewind: [Checkpoint[label=initial, messageIndex=1], Checkpoint[label=after_delay_check, messageIndex=7], Checkpoint[label=after_delivered_tangent, messageIndex=13]]
+
+[rewind -> checkpoint #1 'after_delay_check'] dropped 6 messages; context now 7 messages
+Active checkpoints after rewind:  [Checkpoint[label=initial, messageIndex=1], Checkpoint[label=after_delay_check, messageIndex=7]]
+
+>>> USER (branch B from checkpoint #1): Which orders have we already inspected in detail in this conversation?
+
+=== LLM Call #7 | sending 8 messages | prompt_tokens=1112 (cached=0), completion_tokens=29 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** **...'
+  [7] user: 'Which orders have we already inspected in detail in this conversation?'
+
+<<< AGENT: We inspected **Order ORD-102 — 27-inch Monitor** in detail, including its full shipping history and customs hold reason.
+
+[rewind -> checkpoint #1 'after_delay_check'] dropped 2 messages; context now 7 messages
+
+>>> USER (branch C from checkpoint #1): And when is my USB-C Dock arriving?
+
+=== LLM Call #8 | sending 8 messages | prompt_tokens=1109 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** **...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+
+=== LLM Call #9 | sending 10 messages | prompt_tokens=1691 (cached=1106), completion_tokens=42 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** **...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(W6kTM1) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+
+<<< AGENT: Your **USB-C Dock (Order ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s currently in transit to the local delivery depot via UPS.
+
+=== Final context after branched turn (11 messages) ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(mPPAI8) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(2GKisF) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** **...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(W6kTM1) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+  [10] assistant: 'Your **USB-C Dock (Order ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s ...'
+
+--- Summary: final list has 11 messages, and across 9 calls we shipped 10524 prompt tokens total. ---
+```
+
+:::
+
+The logs pretty much speak for themselves, and they drive home a liberating truth: because the LLM is completely stateless, "time travel" requires zero cooperation from the model - we just slice our `messages` list back to index `7` (while trimming future entries from `checkpoints` so our internal state stays in sync). On `Call #7`, barely a second after reading the full delivery histories of `ORD-101` and `ORD-104`, the agent reports having inspected only `ORD-102`, and our final `11`-message context ends up looking as if neither the detour nor the test question ever happened. In day-to-day work with coding or research agents, rewinding is almost always smarter than arguing with a model that wandered down a dead end: instead of piling "no, undo that" prompts onto an already polluted context, you jump back to the last clean checkpoint and steer differently. Just keep one real-world catch in mind: slicing `messages` gives the model instant amnesia, **not** an undo button for the outside world - if a tool already edited files on disk or mutated a database during that discarded branch, your agent has to roll those side effects back separately.
+
+:::aside Rewinding is prefix-cache friendly
+Take a closer look at `cached=1188` in the Python run log on `Call #4` (entering the noisy detour), `Call #7` (Branch B after the first rewind), and `Call #8` (Branch C after the second rewind). Unlike naive sliding-window eviction - which deletes old messages from the *front* of `messages`, shifts every token that follows, and busts the provider's prompt KV-cache on every turn - rewinding only chops off the *tail*. Because messages `[0..6]` at `checkpoint #1` never changed by a single token, every branch spawned from that checkpoint immediately reuses the exact same cached prefix on the provider's GPUs.
+
+_* this aside explanation was generated for you by Gemini 4 Carbon._
+:::
+
+### The blessing of compaction
+
+:::aside The curse of perfect memory
+Once I understood how compaction works in AI agents, the first thing that instinctively came to mind was Borges’s short story "Funes the Memorious," which tells the tale of a young boy who gains an absolute memory after falling from a horse.
+
+Funes remembers every leaf on every tree he has ever seen, as well as every specific moment in which he saw each of those leaves. It takes him an entire day just to mentally reconstruct a single day from his past.
+
+This extraordinary gift, however, proves to be a curse. Funes loses almost all capacity for generalization. He cannot grasp why a dog seen in profile at 3:14 PM should bear the same name as a dog seen from the front at 3:15 PM—after all, they are two entirely different images.
+
+As Borges writes:
+To think is to forget differences, to generalize, to create abstractions.
+
+Similar aberrations also occur in scenarios involving large LLM contexts. If a context window contains an excessive amount of detail, an LLM—instead of focusing on the task at hand—will become distracted by all the details occupying its "mind." Summarizing and generalizing what has already transpired provides, quite literally, a reprieve and creates space to focus on the here and now.
+:::
+
+The compaction mechanism is perhaps one of those I personally overuse in my daily work (though maybe I should manage my sessions more carefully). Especially when working on large tasks, once I reach a milestone and begin a new phase, I treat compaction as a "handoff" to the next phase of work. I wouldn't claim it always works perfectly, but it’s certainly fast and spares me from having to perform a context switch.
+
+And how does it work under the hood? It couldn’t be simpler: it’s just a separate query to the LLM, asking it to summarize the entire conversation history. The resulting summary then replaces the original, detailed context, effectively condensing the information while preserving the essential points. This allows the agent to maintain a manageable context size without losing track of the overall narrative.
+
+:::code-group
+
+```python Python
+COMPACT_PROMPT = (
+    "Do not call any tools. Summarize the conversation so far into concise bullet points "
+    "so another assistant turn can continue seamlessly. Preserve all concrete facts discovered: "
+    "order IDs, items, statuses, carriers/AWBs, delivery dates/locations, and exact hold reasons. "
+    "Drop raw warehouse scan chatter."
+)
+
+class OrderAgent:
+    def __init__(self, system_prompt: str) -> None:
+        self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
+
+    def compact(self) -> None:
+        before_count = len(self.messages)
+        compact_request = [*self.messages, {"role": "user", "content": COMPACT_PROMPT}]
+        response = client.chat.completions.parse(
+            model=MODEL,
+            messages=compact_request,
+            tools=TOOLS,
+            parallel_tool_calls=False,
+            reasoning_effort="none",
+        )
+        log_call(compact_request, response)
+
+        summary = response.choices[0].message.content or ""
+        # Keep system prompt at [0]; replace the entire history [1:] with one summary message
+        self.messages[1:] = [
+            {"role": "assistant", "content": f"[Compacted context summary]\n{summary}"}
+        ]
+        print(f"\n[compact] {before_count} messages -> {len(self.messages)} messages:\n{summary}")
+
+    def ask(self, user_input: str) -> str:
+        self.messages.append({"role": "user", "content": user_input})
+
+        for _ in range(10):
+            response = client.chat.completions.parse(
+                model=MODEL,
+                messages=self.messages,
+                tools=TOOLS,
+                parallel_tool_calls=False,
+                reasoning_effort="none",
+            )
+            log_call(self.messages, response)
+
+            message = response.choices[0].message
+            self.messages.append(to_clean_dict(message))
+
+            if not message.tool_calls:
+                return message.content or ""
+
+            for call in message.tool_calls:
+                result = call.function.parsed_arguments.execute()
+                self.messages.append({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": result,
+                })
+
+        raise RuntimeError("Agent exceeded max iterations")
+
+
+if __name__ == "__main__":
+    agent = OrderAgent(
+        "You are a concise order support assistant. Customer ID is CUST-42. "
+        "Always look up order details with tools directly without asking confirmation."
+    )
+
+    # Accumulate 3 turns full of raw warehouse/carrier JSON logs
+    for q in [
+        "Which of my orders is delayed, and what is the exact reason?",
+        "When is my USB-C Dock arriving?",
+        "Where was my Mechanical Keyboard left when it was delivered?",
+    ]:
+        print(f"\n>>> USER: {q}")
+        print(f"\n<<< AGENT: {agent.ask(q)}")
+
+    # Manual `/compact` — distill bloated history into a single message
+    print("\n>>> MANUAL /compact TRIGGERED <<<")
+    agent.compact()
+
+    # Continue chatting: tiny context, zero tools needed, all key facts intact
+    followup = (
+        "Write a 3-bullet update for my manager covering: "
+        "(1) the delayed monitor's order ID, AWB, and blocker, "
+        "(2) when the USB-C dock arrives, and "
+        "(3) where the keyboard was delivered."
+    )
+    print(f"\n>>> USER (post-compaction): {followup}")
+    print(f"\n<<< AGENT: {agent.ask(followup)}")
+
+    print_context(agent.messages, "Final context after compaction + follow-up")
+    print_summary(agent.messages)
+```
+
+```java Java
+class OrderAgent {
+    private static final String MODEL = "gpt-5.6-luna";
+    private static final String COMPACT_PROMPT = """
+            Do not call any tools. Summarize the conversation so far into concise bullet points \
+            so another assistant turn can continue seamlessly. Preserve all concrete facts discovered: \
+            order IDs, items, statuses, carriers/AWBs, delivery dates/locations, and exact hold reasons. \
+            Drop raw warehouse scan chatter.""";
+
+    private final OpenAIClient client;
+    private final List<ChatCompletionMessageParam> messages = new ArrayList<>();
+
+    OrderAgent(OpenAIClient client, String systemPrompt) {
+        this.client = client;
+        this.messages.add(Helpers.systemMessage(systemPrompt));
+    }
+
+    List<ChatCompletionMessageParam> messages() {
+        return messages;
+    }
+
+    void compact() {
+        int beforeCount = messages.size();
+        var compactRequest = new ArrayList<>(messages);
+        compactRequest.add(Helpers.userMessage(COMPACT_PROMPT));
+
+        // Keep `tools` + `parallelToolCalls` identical to `ask()` so prefix KV-cache stays hot!
+        var params = Orders.registerTools(ChatCompletionCreateParams.builder())
+                .model(MODEL)
+                .messages(compactRequest)
+                .parallelToolCalls(false)
+                .reasoningEffort(ReasoningEffort.NONE)
+                .build();
+
+        var response = client.chat().completions().create(params);
+        Helpers.logCall(compactRequest, response);
+
+        String summary = response.choicesOrThrow().getFirst().messageOrThrow().content().orElse("");
+
+        // Keep system prompt at [0]; replace history [1..) with a single summary message
+        messages.subList(1, messages.size()).clear();
+        messages.add(Helpers.assistantMessage("[Compacted context summary]\n" + summary));
+
+        IO.println("\n[compact] " + beforeCount + " messages -> " + messages.size() + " messages:\n" + summary);
+    }
+
+    String ask(String userInput) {
+        messages.add(Helpers.userMessage(userInput));
+
+        for (int step = 0; step < 10; step++) {
+            var params = Orders.registerTools(ChatCompletionCreateParams.builder())
+                    .model(MODEL)
+                    .messages(messages)
+                    .parallelToolCalls(false)
+                    .reasoningEffort(ReasoningEffort.NONE)
+                    .build();
+
+            var response = client.chat().completions().create(params);
+            Helpers.logCall(messages, response);
+
+            var message = response.choicesOrThrow().getFirst().messageOrThrow();
+            messages.add(Helpers.assistantMessage(message));
+
+            var toolCalls = message.toolCalls().orElse(List.of());
+            if (toolCalls.isEmpty()) {
+                return message.content().orElse("");
+            }
+
+            for (var call : toolCalls) {
+                String result = Orders.execute(call);
+                messages.add(Helpers.toolMessage(call.asFunction().idOrThrow(), result));
+            }
+        }
+
+        throw new IllegalStateException("Agent exceeded max iterations");
+    }
+}
+
+void main() {
+    var env = Dotenv.configure().directory("..").load();
+    OpenAIClient client = OpenAIOkHttpClient.builder()
+            .apiKey(env.get("OPENAI_API_KEY"))
+            .build();
+
+    var agent = new OrderAgent(
+            client,
+            "You are a concise order support assistant. Customer ID is CUST-42. "
+                    + "Always look up order details with tools directly without asking confirmation.");
+
+    for (String q : List.of(
+            "Which of my orders is delayed, and what is the exact reason?",
+            "When is my USB-C Dock arriving?",
+            "Where was my Mechanical Keyboard left when it was delivered?")) {
+        IO.println("\n>>> USER: " + q);
+        IO.println("\n<<< AGENT: " + agent.ask(q));
+    }
+
+    IO.println("\n>>> MANUAL /compact TRIGGERED <<<");
+    agent.compact();
+
+    String followup = "Write a 3-bullet update for my manager covering: "
+            + "(1) the delayed monitor's order ID, AWB, and blocker, "
+            + "(2) when the USB-C dock arrives, and "
+            + "(3) where the keyboard was delivered.";
+    IO.println("\n>>> USER (post-compaction): " + followup);
+    IO.println("\n<<< AGENT: " + agent.ask(followup));
+
+    Helpers.printContext(agent.messages(), "Final context after compaction + follow-up");
+    Helpers.printSummary(agent.messages());
+}
+```
+
+:::
+
+In this scenario, we first ask three separate questions (`ORD-102`'s delay, `ORD-103`'s arrival date, and `ORD-101`'s delivery drop-off), deliberately letting all the bulky carrier and warehouse JSON logs pile up in `messages`. We then trigger `compact()`, which asks the LLM to distill the conversation so far and replaces the entire accumulated history (`messages[1:]`) with a single summary message - preserving concrete facts like order IDs, AWBs, dates, and hold reasons while discarding the raw scan chatter. Finally, we ask for a three-bullet manager update spanning all three orders, showing that the agent can answer seamlessly from that tiny compacted context without calling a single tool again.
+
+:::code-group {max-height=600px}
+
+```text Python agent run log
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=278 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=435 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(knHusN) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1203 (cached=0), completion_tokens=77 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(knHusN) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(9YfaTv) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+
+<<< AGENT: Your delayed order is:
+
+- **Order:** ORD-102 — 27-inch Monitor  
+- **Exact reason:** Customs hold because the **commercial invoice is missing the buyer’s tax ID (EORI/NIP)**.  
+- **Location:** Leipzig Customs Gateway bonded warehouse  
+- **Carrier:** FedEx Freight, tracking/AWB **FDX-99201445**
+
+>>> USER: When is my USB-C Dock arriving?
+
+=== LLM Call #4 | sending 8 messages | prompt_tokens=1295 (cached=1200), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(knHusN) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(9YfaTv) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** Custo...'
+  [7] user: 'When is my USB-C Dock arriving?'
+
+=== LLM Call #5 | sending 10 messages | prompt_tokens=1971 (cached=1292), completion_tokens=58 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(knHusN) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(9YfaTv) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** Custo...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(ucV1BE) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+
+<<< AGENT: Your **USB-C Dock (Order ORD-103)** is scheduled to arrive on **December 23, 2026**.
+
+It’s currently in transit to the local delivery depot via **UPS**. Tracking number: **1Z999AA10123456784**.
+
+>>> USER: Where was my Mechanical Keyboard left when it was delivered?
+
+=== LLM Call #6 | sending 12 messages | prompt_tokens=2047 (cached=1968), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(knHusN) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(9YfaTv) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** Custo...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(ucV1BE) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+  [10] assistant: 'Your **USB-C Dock (Order ORD-103)** is scheduled to arrive on **December 23, 2026**.\n\nIt’s...'
+  [11] user: 'Where was my Mechanical Keyboard left when it was delivered?'
+
+=== LLM Call #7 | sending 14 messages | prompt_tokens=2697 (cached=2044), completion_tokens=25 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(knHusN) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(9YfaTv) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** Custo...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(ucV1BE) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+  [10] assistant: 'Your **USB-C Dock (Order ORD-103)** is scheduled to arrive on **December 23, 2026**.\n\nIt’s...'
+  [11] user: 'Where was my Mechanical Keyboard left when it was delivered?'
+  [12] assistant -> tool_calls([GetOrderHistory])
+  [13] tool(yJZZA6) -> {"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered", "carrier": {...
+
+<<< AGENT: Your **Mechanical Keyboard (Order ORD-101)** was delivered and **signed for at the front desk**.
+
+>>> MANUAL /compact TRIGGERED <<<
+
+=== LLM Call #8 | sending 16 messages | prompt_tokens=2788 (cached=2694), completion_tokens=208 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(knHusN) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(9YfaTv) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is:\n\n- **Order:** ORD-102 — 27-inch Monitor  \n- **Exact reason:** Custo...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(ucV1BE) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+  [10] assistant: 'Your **USB-C Dock (Order ORD-103)** is scheduled to arrive on **December 23, 2026**.\n\nIt’s...'
+  [11] user: 'Where was my Mechanical Keyboard left when it was delivered?'
+  [12] assistant -> tool_calls([GetOrderHistory])
+  [13] tool(yJZZA6) -> {"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered", "carrier": {...
+  [14] assistant: 'Your **Mechanical Keyboard (Order ORD-101)** was delivered and **signed for at the front d...'
+  [15] user: 'Do not call any tools. Summarize the conversation so far into concise bullet points so ano...'
+
+[compact] 15 messages -> 2 messages:
+- Customer ID: **CUST-42**
+- **ORD-101 — Mechanical Keyboard:** Delivered by **DHL Express** (AWB **DHL-88492011**); left/signed at the **front desk**.
+- **ORD-102 — 27-inch Monitor:** **Delayed** with **FedEx Freight** (AWB **FDX-99201445**); held at the **Leipzig Customs Gateway** because the commercial invoice is missing the buyer’s **EORI/NIP tax ID**.
+- **ORD-103 — USB-C Dock:** **Shipped** via **UPS** (AWB **1Z999AA10123456784**); scheduled for delivery on **December 23, 2026**; currently in transit to the local delivery depot.
+- **ORD-104 — Ergonomic Mouse:** Delivered; carrier and delivery-location details were not retrieved.
+- **ORD-105 — Webcam 4K:** Processing; carrier and delivery details were not retrieved.
+
+>>> USER (post-compaction): Write a 3-bullet update for my manager covering: (1) the delayed monitor's order ID, AWB, and blocker, (2) when the USB-C dock arrives, and (3) where the keyboard was delivered.
+
+=== LLM Call #9 | sending 3 messages | prompt_tokens=529 (cached=0), completion_tokens=100 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] assistant: '[Compacted context summary]\n- Customer ID: **CUST-42**\n- **ORD-101 — Mechanical Keyboard:*...'
+  [2] user: "Write a 3-bullet update for my manager covering: (1) the delayed monitor's order ID, AWB, ..."
+
+<<< AGENT: - **27-inch Monitor:** Order **ORD-102**, AWB **FDX-99201445**; delayed at the Leipzig Customs Gateway because the commercial invoice is missing the buyer’s **EORI/NIP tax ID**.
+- **USB-C Dock:** Order **ORD-103** is scheduled to arrive **December 23, 2026**.
+- **Mechanical Keyboard:** Order **ORD-101** was delivered to and signed for at the **front desk**.
+
+=== Final context after compaction + follow-up (4 messages) ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] assistant: '[Compacted context summary]\n- Customer ID: **CUST-42**\n- **ORD-101 — Mechanical Keyboard:*...'
+  [2] user: "Write a 3-bullet update for my manager covering: (1) the delayed monitor's order ID, AWB, ..."
+  [3] assistant: '- **27-inch Monitor:** Order **ORD-102**, AWB **FDX-99201445**; delayed at the Leipzig Cus...'
+
+--- Summary: final list has 4 messages, and across 9 calls we shipped 13243 prompt tokens total. ---
+```
+
+```text Java agent run log
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=231 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=359 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1025 (cached=0), completion_tokens=67 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+
+<<< AGENT: Your delayed order is **ORD-102 — 27-inch Monitor**.
+
+**Exact reason:** FedEx Freight placed it on a customs hold because the **commercial invoice is missing the buyer’s tax ID (EORI/NIP)**. It is currently in a bonded warehouse at the **Leipzig Customs Gateway**.
+
+>>> USER: When is my USB-C Dock arriving?
+
+=== LLM Call #4 | sending 8 messages | prompt_tokens=1107 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'When is my USB-C Dock arriving?'
+
+=== LLM Call #5 | sending 10 messages | prompt_tokens=1235 (cached=1104), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([ListCustomerOrders])
+  [9] tool(mXVuVk) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+
+=== LLM Call #6 | sending 12 messages | prompt_tokens=1817 (cached=1232), completion_tokens=42 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([ListCustomerOrders])
+  [9] tool(mXVuVk) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [10] assistant -> tool_calls([GetOrderHistory])
+  [11] tool(UpWbgg) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+
+<<< AGENT: Your **USB-C Dock (order ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s currently in transit to the local delivery depot via UPS.
+
+>>> USER: Where was my Mechanical Keyboard left when it was delivered?
+
+=== LLM Call #7 | sending 14 messages | prompt_tokens=1877 (cached=1814), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([ListCustomerOrders])
+  [9] tool(mXVuVk) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [10] assistant -> tool_calls([GetOrderHistory])
+  [11] tool(UpWbgg) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+  [12] assistant: 'Your **USB-C Dock (order ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s ...'
+  [13] user: 'Where was my Mechanical Keyboard left when it was delivered?'
+
+=== LLM Call #8 | sending 16 messages | prompt_tokens=2005 (cached=1874), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([ListCustomerOrders])
+  [9] tool(mXVuVk) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [10] assistant -> tool_calls([GetOrderHistory])
+  [11] tool(UpWbgg) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+  [12] assistant: 'Your **USB-C Dock (order ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s ...'
+  [13] user: 'Where was my Mechanical Keyboard left when it was delivered?'
+  [14] assistant -> tool_calls([ListCustomerOrders])
+  [15] tool(ozA4Ys) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+
+=== LLM Call #9 | sending 18 messages | prompt_tokens=2561 (cached=2002), completion_tokens=35 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([ListCustomerOrders])
+  [9] tool(mXVuVk) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [10] assistant -> tool_calls([GetOrderHistory])
+  [11] tool(UpWbgg) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+  [12] assistant: 'Your **USB-C Dock (order ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s ...'
+  [13] user: 'Where was my Mechanical Keyboard left when it was delivered?'
+  [14] assistant -> tool_calls([ListCustomerOrders])
+  [15] tool(ozA4Ys) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [16] assistant -> tool_calls([GetOrderHistory])
+  [17] tool(n1NW4q) -> {"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered","carrier":{"name":"...
+
+<<< AGENT: Your **Mechanical Keyboard (order ORD-101)** was left at the **front desk** and signed for on **December 19, 2026**.
+
+>>> MANUAL /compact TRIGGERED <<<
+
+=== LLM Call #10 | sending 20 messages | prompt_tokens=2662 (cached=2558), completion_tokens=256 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(l07gyg) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(lDTzaz) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'When is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([ListCustomerOrders])
+  [9] tool(mXVuVk) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [10] assistant -> tool_calls([GetOrderHistory])
+  [11] tool(UpWbgg) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+  [12] assistant: 'Your **USB-C Dock (order ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s ...'
+  [13] user: 'Where was my Mechanical Keyboard left when it was delivered?'
+  [14] assistant -> tool_calls([ListCustomerOrders])
+  [15] tool(ozA4Ys) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [16] assistant -> tool_calls([GetOrderHistory])
+  [17] tool(n1NW4q) -> {"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered","carrier":{"name":"...
+  [18] assistant: 'Your **Mechanical Keyboard (order ORD-101)** was left at the **front desk** and signed for...'
+  [19] user: 'Do not call any tools. Summarize the conversation so far into concise bullet points so ano...'
+
+[compact] 19 messages -> 2 messages:
+- Customer ID: **CUST-42**
+- **ORD-101 — Mechanical Keyboard**
+  - Status: **Delivered**
+  - Carrier: **DHL Express**
+  - AWB: **DHL-88492011**
+  - Delivered **December 19, 2026**
+  - Left at and signed for at the **front desk**
+- **ORD-102 — 27-inch Monitor**
+  - Status: **Delayed**
+  - Carrier: **FedEx Freight**
+  - AWB: **FDX-99201445**
+  - Exact reason: **Customs hold because the commercial invoice is missing the buyer’s tax ID (EORI/NIP)**; held in a bonded warehouse at the **Leipzig Customs Gateway**
+- **ORD-103 — USB-C Dock**
+  - Status: **Shipped**
+  - Carrier: **UPS**
+  - AWB: **1Z999AA10123456784**
+  - Scheduled delivery: **December 23, 2026**
+  - In transit to the local delivery depot
+- **ORD-104 — Ergonomic Mouse**
+  - Status: **Delivered**
+- **ORD-105 — Webcam 4K**
+  - Status: **Processing**
+
+>>> USER (post-compaction): Write a 3-bullet update for my manager covering: (1) the delayed monitor's order ID, AWB, and blocker, (2) when the USB-C dock arrives, and (3) where the keyboard was delivered.
+
+=== LLM Call #11 | sending 3 messages | prompt_tokens=530 (cached=0), completion_tokens=106 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] assistant: '[Compacted context summary]\n- Customer ID: **CUST-42**\n- **ORD-101 — Mechanical Keyboard...'
+  [2] user: 'Write a 3-bullet update for my manager covering: (1) the delayed monitor's order ID, AWB, ...'
+
+<<< AGENT: - **27-inch Monitor:** Order **ORD-102**, AWB **FDX-99201445**; blocked at customs because the commercial invoice is missing the buyer’s tax ID (EORI/NIP).
+- **USB-C Dock:** Order **ORD-103** is scheduled to arrive **December 23, 2026**.
+- **Mechanical Keyboard:** Order **ORD-101** was delivered to and signed for at the **front desk** on **December 19, 2026**.
+
+=== Final context after compaction + follow-up (4 messages) ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42. Always look up order de...'
+  [1] assistant: '[Compacted context summary]\n- Customer ID: **CUST-42**\n- **ORD-101 — Mechanical Keyboard...'
+  [2] user: 'Write a 3-bullet update for my manager covering: (1) the delayed monitor's order ID, AWB, ...'
+  [3] assistant: '- **27-inch Monitor:** Order **ORD-102**, AWB **FDX-99201445**; blocked at customs because...'
+
+--- Summary: final list has 4 messages, and across 11 calls we shipped 15409 prompt tokens total. ---
+```
+
+:::
+
+A handful of dry facts:
+
+- **~80% prompt compression in one stroke.** Right before `/compact`, our request had grown to `2,788` tokens in Python and `2,662` in Java (`15` and `19` accumulated messages); on the very next turn (`Call #9` / `Call #11`), we shipped just `529` / `530` prompt tokens and ended the whole session with `4` messages.
+- **Zero tool re-fetches (unlike Step 02's scratchpad).** Because compaction distills key facts (`ORD-102`, `FDX-99201445`, `EORI/NIP`, `ORD-103`'s date, `ORD-101`'s front-desk delivery) instead of blindly wiping tool history, the post-compaction manager summary is answered in a single LLM call with zero tool invocations. You don’t have to be a genius to notice that the quality of prompt compaction matters, and that a "one size fits all" approach unfortunately won’t always work.
+- **One extra LLM call, a cache reset, and lossy memory.** Compaction isn't free: it costs one summarization call up front, resets the prefix cache to `cached=0` on the first turn after replacing `messages[1:]`, and permanently drops any detail `COMPACT_PROMPT` didn't think was worth keeping.
+
+:::aside Why does `compact()` still pass `tools=TOOLS` when we forbid tool calls?
+Look closely at `compact()` in both snippets: even though `COMPACT_PROMPT` starts with `"Do not call any tools"`, we still pass `tools=TOOLS` and `parallel_tool_calls=False` - identical to `ask()` - instead of omitting `tools` or setting `tool_choice="none"`. Why?
+
+When I first built this example and omitted `tools=TOOLS` (figuring a plain-text summary didn't need tool schemas), the compaction call returned `cached=0`. Passing `tools=TOOLS` with `tool_choice="none"` *also* returned `cached=0`! Remember the hidden Harmony prompt format from [the previous post](i-know-your-name-agent-loop.md): tool definitions and `tool_choice` routing instructions are rendered inside the top-level `system` / `developer` header *above* `messages[1..N]`. Changing either parameter mutates the prompt and invalidates the entire KV-cache behind it - which on a 100k-token session makes `/compact` several times more expensive than a normal turn! Keeping the request parameters identical and simply appending `"Do not call any tools"` in `COMPACT_PROMPT` at the tail preserves the whole prefix, giving us `cached=2694` (`96.6%`) in Python and `cached=2558` (`96.1%`) in Java.
+:::
+
+## Was the exorcism successful?
+
+Take one step back and look at what actually happened across our four examples. The underlying model (`gpt-5.6-luna`) never changed a single weight - it didn't suddenly grow a selective memory, learn how to undo a bad turn, or decide on its own to tidy up its workspace. Every bit of that "agency" came from a few dozen lines of ordinary Python and Java slicing, rewinding, and rewriting a `messages` list around completely stateless inference. And real-world agents (GitHub Copilot, Claude Code, OpenCode, Cursor) don't pick just one of these tricks - they stack all of them together: **subagents** act like ephemeral scratchpads (burning dozens of noisy file searches in a throwaway child loop and returning only a clean summary), **`/rewind` and undo** jump back to saved checkpoints whenever an approach goes sideways, and **auto-compaction** steps in as a phase handoff before the context window rots.
+
+Put the **agent loop** from the [previous post](i-know-your-name-agent-loop.md) together with **agent context** from this one, and you now know the true names of the two biggest demons behind every AI agent on the market. Almost everything else in the current hype cycle - skills, subagents, RAG, MCP, memory layers - really comes down to clever strategies for deciding *what* enters or leaves this exact context, and *when* (I will call those demons by their names in future posts too).
+
+If you've made it all the way to the end, hats off to you - it means scrolling through TikTok reels hasn't completely fried your attention span yet, and you are still capable of sustained focus. I encourage you to grab the [code examples from GitHub](https://github.com/dsinczak/damiansinczak.dev/tree/main/examples/and-his-name-is-agent-context) and run a few quick experiments of your own (even using your favorite coding agent to help): tweak `COMPACT_PROMPT`, stuff more noise into the order history, or combine checkpoints with an ephemeral scratchpad and watch what happens to the token counts. Sometimes, the outcomes can be quite surprising.
+
+:::aside An interesting fact, straight from Gemini
+Between late 2024 and mid-2025, Andrej Karpathy and Tobias Lütke (Shopify's CEO) publicly killed the buzzword "prompt engineering" and replaced it with "context engineering" for the exact reason your post proves: writing a clever static paragraph in messages[0] is maybe 5% of building an agent, while the other 95% is dynamic systems engineering - deciding what enters messages just-in-time (skills, RAG, tool outputs), what gets masked or evicted (scratchpad, rewind), and how state gets compressed (compaction) without busting the KV cache or blowing the 40% attention-rot budget!
+
+_* That note came straight from the `"Did you know?"` section my agent appends to every reply while we work together - one of my small ways of fighting AI-induced brain atrophy, which I described in my very first post: [AI-Induced skill atrophy](ai-skill-atrophy.md). And yes, as I admitted back then, it clutters my own agent's context a bit - now you know why I care so much about compacting it._
+:::
