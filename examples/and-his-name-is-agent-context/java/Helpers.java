@@ -48,7 +48,7 @@ public final class Helpers {
 
     private static String preview(String text) {
         String singleLine = text.replace("\n", "\\n");
-        return singleLine.length() > 45 ? singleLine.substring(0, 45) + "..." : singleLine;
+        return singleLine.length() > 90 ? singleLine.substring(0, 90) + "..." : singleLine;
     }
 
     public static String describeMessage(ChatCompletionMessageParam msg) {

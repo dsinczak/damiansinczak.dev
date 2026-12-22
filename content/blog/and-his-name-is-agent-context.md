@@ -1,11 +1,11 @@
 ---
 title: And his name is... agent context
-description: "Your agent knows nothing then everything and then too much. Let’s explore context, compaction, and the art of forgetting."
+description: "Your agent knows nothing, then everything, and then too much. Let's explore context, compaction, and the art of forgetting."
 publishedAt: 2026-12-16
 draft: false
 ---
 
-This is another post in my series on "calling demons by their names" (you can find the beginning of the series here: [The Agent Loop - I Know Your Name](i-know-your-name-agent-loop.md)). This time, we will grapple with the most powerful of them all: agent context (or at least in my opinion), so, quite early on in the series as a whole, we’ll deal with the final boss. However, without understanding what "context" truly is, the control we have over it, and the possibilities it opens up, none of the subsequent concepts related to agents will make sense. I invite you to read on - I hope that, by the end, your understanding of the fundamentals of agents will be complete.
+This is another post in my series on "calling demons by their names" (you can find the beginning of the series here: [The Agent Loop - I Know Your Name](i-know-your-name-agent-loop.md)). This time, we will grapple with the most powerful of them all: agent context (at least in my opinion), so quite early on in the series we'll deal with the final boss. However, without understanding what "context" truly is, the control we have over it, and the possibilities it opens up, none of the subsequent concepts related to agents will make sense. I invite you to read on - I hope that, by the end, your understanding of the fundamentals of agents will be complete.
 
 ![I Am Complete](./and-his-name-is-agent-context/i-am-complete.gif)
 
@@ -37,17 +37,17 @@ flowchart LR
 ```
 
 :::aside Paweł will tell you more about tokens
-If you are interested in what happens on the provider’s side—how tokenization, embeddings, and the rest of that "black magic" (which I prefer to keep inside a "black box" and treat as such) actually work—I recommend checking out a series of articles by my colleague Paweł Włodarski. He dives deep into the complexities—confronting and demystifying the "demons" at a much lower level of hell—and you can start here:
+If you are interested in what happens on the provider's side - how tokenization, embeddings, and the rest of that "black magic" (which I prefer to keep inside a "black box" and treat as such) actually work - I recommend checking out a series of articles by my colleague Paweł Włodarski. He dives deep into the complexities - confronting and demystifying the "demons" at a much lower level of hell - and you can start here:
 
 - [Part 1: Tokenization](https://www.linkedin.com/pulse/ai-literacy-beginners-like-me-1-tokenization-from-token-wlodarski-j1vbf/)
 - [Part 2: Token Embeddings](https://www.linkedin.com/pulse/ai-literacy-beginners-like-me-2-token-embeddings-rise-pawel-wlodarski-nxxpf/)
 
-This read certainly dispels some illusions—suggesting that what awaits us on the other side isn’t a sentient Skynet (or, if it is, we have until 2029 to defend ourselves, according to the *Terminator 2* timeline), but rather an incredibly complex, industrial-scale deep neural network (just to be safe, though, don’t go mentioning where John Connor is).
+This read certainly dispels some illusions - suggesting that what awaits us on the other side isn't a sentient Skynet (or, if it is, we have until 2029 to defend ourselves, according to the *Terminator 2* timeline), but rather an incredibly complex, industrial-scale deep neural network (just to be safe, though, don't go mentioning where John Connor is).
 :::
 
 ## An innocent victim
 
-Before we dive into the agent's code, we need a domain problem to work with. Since I’m not particularly creative in this regard, I’ll reuse a veteran of training sessions and tutorials: an order management system. I will present all the examples in two flavors—Python (since the whole world knows it by now) and Java (because I have a soft spot for it)—and I will strive to keep the code in a very similar format so that it can be easily compared.
+Before we dive into the agent's code, we need a domain problem to work with. Since I'm not particularly creative in this regard, I'll reuse a veteran of training sessions and tutorials: an order management system. I will present all the examples in two flavors - Python (since the whole world knows it by now) and Java (because I have a soft spot for it) - and I will strive to keep the code in a very similar format so that it can be easily compared.
 
 :::code-group {max-height=520px}
 
@@ -317,6 +317,244 @@ public final class Orders {
 
 This is a simple order "system" that allows us to retrieve a list of orders as well as the history of a specific order (both actions are defined as tools that our agent can use). The volume of data is intentionally substantial, ensuring that the JSON we work with contributes meaningfully to the size of the context sent to the LLM.
 
-You can find full working source [here](https://github.com/dsinczak/damiansinczak.dev/blob/b67216b714a624737d0da1146aa6aff3e52cb420/examples/and-his-name-is-agent-context) in my GitHub repository. Each example is self-contained and easy to run locally.
+You can find the full working source [here](https://github.com/dsinczak/damiansinczak.dev/tree/main/examples/and-his-name-is-agent-context) in my GitHub repository. Each example is self-contained and easy to run locally.
 
-## The deamon of gluttony, Belzebub
+## The demon of gluttony, Beelzebub
+
+Now that we have someone to pick on, let's take a look at how context is accumulated:
+
+:::code-group
+
+```python Python
+def run_agent_turn(messages: list[dict], user_input: str) -> str:
+    messages.append({"role": "user", "content": user_input})
+
+    for _ in range(10):
+        response = client.chat.completions.parse(
+            model=MODEL,
+            messages=messages,  # <-- sent in FULL every single time
+            tools=TOOLS,
+            parallel_tool_calls=False,
+            reasoning_effort="none",
+        )
+        log_call(messages, response)
+
+        message = response.choices[0].message
+        messages.append(to_clean_dict(message))
+
+        if not message.tool_calls:
+            return message.content or ""
+
+        for call in message.tool_calls:
+            result = call.function.parsed_arguments.execute()
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": result,
+            })
+
+    raise RuntimeError("Agent exceeded max iterations")
+
+
+if __name__ == "__main__":
+    # The entire "agent memory" is just this Python list:
+    context: list[dict] = [
+        {"role": "system", "content": "You are a concise order support assistant. Customer ID is CUST-42."}
+    ]
+
+    for question in [
+        "Which of my orders is delayed, and what is the exact reason?",
+        "And when is my USB-C Dock arriving?",
+    ]:
+        print(f"\n>>> USER: {question}")
+        answer = run_agent_turn(context, question)
+        print(f"\n<<< AGENT: {answer}")
+
+    print_summary(context)
+```
+
+```java Java
+String runAgentTurn(OpenAIClient client, List<ChatCompletionMessageParam> messages, String userInput) {
+    messages.add(Helpers.userMessage(userInput));
+
+    for (int step = 0; step < 10; step++) {
+        var params = Orders.registerTools(ChatCompletionCreateParams.builder())
+                .model(MODEL)
+                .messages(messages) // <-- entire List<ChatCompletionMessageParam> sent every call
+                .parallelToolCalls(false)
+                .reasoningEffort(ReasoningEffort.NONE)
+                .build();
+
+        var response = client.chat().completions().create(params);
+        Helpers.logCall(messages, response);
+
+        var message = response.choicesOrThrow().getFirst().messageOrThrow();
+        messages.add(Helpers.assistantMessage(message));
+
+        var toolCalls = message.toolCalls().orElse(List.of());
+        if (toolCalls.isEmpty()) {
+            return message.content().orElse("");
+        }
+
+        for (var call : toolCalls) {
+            String result = Orders.execute(call);
+            messages.add(Helpers.toolMessage(call.asFunction().idOrThrow(), result));
+        }
+    }
+
+    throw new IllegalStateException("Agent exceeded max iterations");
+}
+
+void main() {
+    var env = Dotenv.configure().directory("..").load();
+    OpenAIClient client = OpenAIOkHttpClient.builder()
+            .apiKey(env.get("OPENAI_API_KEY"))
+            .build();
+
+    // The entire "agent memory" is just a standard java.util.ArrayList:
+    var context = new ArrayList<ChatCompletionMessageParam>();
+    context.add(Helpers.systemMessage("You are a concise order support assistant. Customer ID is CUST-42."));
+
+    for (String question : List.of(
+            "Which of my orders is delayed, and what is the exact reason?",
+            "And when is my USB-C Dock arriving?")) {
+        IO.println("\n>>> USER: " + question);
+        String answer = runAgentTurn(client, context, question);
+        IO.println("\n<<< AGENT: " + answer);
+    }
+
+    Helpers.printSummary(context);
+}
+
+```
+
+:::
+
+Now, once we set these little demons of ours in motion, we will see something like this in the logs:
+
+:::code-group {max-height=600px}
+
+```text Python agent run log
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=266 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=423 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(Wn5YYx) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1191 (cached=1188), completion_tokens=62 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(Wn5YYx) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(yHJ0V7) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+
+<<< AGENT: Your delayed order is **ORD-102 — 27-inch Monitor**.
+
+**Exact reason:** Customs placed it on hold because the **commercial invoice is missing the buyer’s tax ID (EORI/NIP)**. It is currently in a bonded warehouse at the Leipzig Customs Gateway pending import clearance.
+
+>>> USER: And when is my USB-C Dock arriving?
+
+=== LLM Call #4 | sending 8 messages | prompt_tokens=1269 (cached=1188), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(Wn5YYx) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(yHJ0V7) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** Customs placed it ...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+
+=== LLM Call #5 | sending 10 messages | prompt_tokens=1945 (cached=1266), completion_tokens=54 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(Wn5YYx) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(yHJ0V7) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** Customs placed it ...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(CJB1yV) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+
+<<< AGENT: Your **USB-C Dock (ORD-103)** is scheduled to arrive on **December 22, 2026**. It’s currently in transit to the local delivery depot via UPS.
+
+Tracking number: **1Z999AA10123456784**
+
+--- Summary: final list has 11 messages, and across 5 calls we shipped 5094 prompt tokens total. ---
+```
+
+```text Java agent run log
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=219 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=347 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(JAFpHA) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1013 (cached=0), completion_tokens=69 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(JAFpHA) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(v4zpJc) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+
+<<< AGENT: Your delayed order is **ORD-102 — 27-inch Monitor**.
+
+**Exact reason:** FedEx Freight placed it on a customs hold because the **commercial invoice is missing the buyer’s tax ID (EORI/NIP)**. It is currently in a bonded warehouse at **Leipzig-Customs-Gateway**.
+
+>>> USER: And when is my USB-C Dock arriving?
+
+=== LLM Call #4 | sending 8 messages | prompt_tokens=1098 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(JAFpHA) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(v4zpJc) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+
+=== LLM Call #5 | sending 10 messages | prompt_tokens=1680 (cached=1095), completion_tokens=42 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(JAFpHA) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(v4zpJc) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+  [6] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** FedEx Freight pl...'
+  [7] user: 'And when is my USB-C Dock arriving?'
+  [8] assistant -> tool_calls([GetOrderHistory])
+  [9] tool(xJPGKl) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+
+<<< AGENT: Your **USB-C Dock (Order ORD-103)** is scheduled to arrive on **December 22, 2026**. It’s currently in transit to the local delivery depot via UPS.
+
+--- Summary: final list has 11 messages, and across 5 calls we shipped 4357 prompt tokens total. ---
+```
+
+:::
+
+Such a conversation can, of course, last much longer; a client might ask the agent about other orders and their specific details, or issue new tasks related to them. The agent itself might utilize a broader array of tools - perhaps via MCP - accessing skills, logs, or whatever else is necessary to address the client's needs. We cannot predict what might unfold, nor do we know what the client might request or what tools the agent might employ in response; however, we do know that every subsequent interaction adds another piece to the message history - a list that is sent to the LLM, over and over again, within a loop. Thus, the analogy to a "gluttonous demon" in the section title is not entirely unfounded. The agent will continue to accumulate messages until it eventually exceeds the context window (maximum token limit) the LLM can handle, effectively tearing itself to shreds... well, perhaps not quite - in reality, we would simply receive an error code from the provider's API.
+
+:::aside Why did Python eat ~740 more tokens than Java?
+If you compare the two summary lines, you might notice something odd: same model, same two questions, same 5 calls, same 11 messages - yet Python shipped **5,094** prompt tokens while Java shipped **4,357** (about **17% more**). Two invisible serialization details are to blame:
+
+- **Tool schema metadata (`Call #1`: `266` vs `219` tokens).** Before a single tool even runs, Pydantic's JSON Schema generator emits extra metadata (like `"title"` fields on models and properties) that the Java SDK's Jackson generator leaves out. That is `+47` tokens on Call #1, paid on all 5 calls (`235` tokens total) just for having the tools registered.
+- **Whitespace in `json.dumps()` (`~500` tokens across Calls #2-#5).** Look at message `[3]` in both logs: Python's `json.dumps()` defaults to `separators=(", ", ": ")` (putting spaces after every comma and colon), whereas Jackson's `writeValueAsString()` emits compact JSON with zero whitespace.
+
+In a normal REST service, nobody cares about a few dozen extra spaces in a JSON payload. Inside an accumulating agent loop, **every stray space in a tool result stays in `messages` and gets rebilled on every turn that follows**. Passing `separators=(",", ":")` to `json.dumps()` is a free ~10-15% discount on JSON-heavy Python tools.
+
+_* this aside explanation was generated for you by Gemini 4 Carbon._
+:::

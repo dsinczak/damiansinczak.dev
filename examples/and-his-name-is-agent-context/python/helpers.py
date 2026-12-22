@@ -20,10 +20,10 @@ def describe_message(msg: dict) -> str:
         calls = ", ".join(c["function"]["name"] for c in msg["tool_calls"])
         return f"assistant -> tool_calls([{calls}])"
     if role == "tool":
-        preview = msg["content"][:45] + ("..." if len(msg["content"]) > 45 else "")
+        preview = msg["content"][:90] + ("..." if len(msg["content"]) > 90 else "")
         return f"tool({msg['tool_call_id'][-6:]}) -> {preview}"
     text = msg.get("content") or ""
-    preview = text[:45] + ("..." if len(text) > 45 else "")
+    preview = text[:90] + ("..." if len(text) > 90 else "")
     return f"{role}: {preview!r}"
 
 
