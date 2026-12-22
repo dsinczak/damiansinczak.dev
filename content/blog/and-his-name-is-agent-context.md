@@ -5,7 +5,7 @@ publishedAt: 2026-12-16
 draft: false
 ---
 
-This is another post in my series on "calling demons by their names" (you can find the beginning of the series here: [The Agent Loop - I Know Your Name](i-know-your-name-agent-loop.md)). This time, we will grapple with the most powerful of them all: agent context (at least in my opinion), so quite early on in the series we'll deal with the final boss. However, without understanding what "context" truly is, the control we have over it, and the possibilities it opens up, none of the subsequent concepts related to agents will make sense. I invite you to read on - I hope that, by the end, your understanding of the fundamentals of agents will be complete.
+This is another post in my series on "calling demons by their names" (you can find the beginning of the series here: [The Agent Loop - I Know Your Name](i-know-your-name-agent-loop.md)). This time, we will grapple with the most powerful of them all (at least in my opinion): agent context - meaning we'll face the final boss quite early in the series. However, without understanding what "context" truly is, the control we have over it, and the possibilities it opens up, none of the subsequent concepts related to agents will make sense. I invite you to read on - I hope that, by the end, your understanding of the fundamentals of agents will be complete.
 
 ![I Am Complete](./and-his-name-is-agent-context/i-am-complete.gif)
 
@@ -315,7 +315,7 @@ public final class Orders {
 
 :::
 
-This is a simple order "system" that allows us to retrieve a list of orders as well as the history of a specific order (both actions are defined as tools that our agent can use). The volume of data is intentionally substantial, ensuring that the JSON we work with contributes meaningfully to the size of the context sent to the LLM.
+This is a simple order "system" that allows us to retrieve a list of orders as well as the history of a specific order (both actions are defined as tools that our agent can use). The payloads are intentionally bloated so that the JSON returned by tools visibly inflates the context sent to the LLM.
 
 You can find the full working source [here](https://github.com/dsinczak/damiansinczak.dev/tree/main/examples/and-his-name-is-agent-context) in my GitHub repository. Each example is self-contained and easy to run locally.
 
@@ -548,7 +548,7 @@ Tracking number: **1Z999AA10123456784**
 
 Such a conversation can, of course, last much longer; a client might ask the agent about other orders and their specific details, or issue new tasks related to them. The agent itself might utilize a broader array of tools - perhaps via MCP - accessing skills, logs, or whatever else is necessary to address the client's needs. We cannot predict what might unfold, nor do we know what the client might request or what tools the agent might employ in response; however, we do know that every subsequent interaction adds another piece to the message history - a list that is sent to the LLM, over and over again, within a loop. Thus, the analogy to a "gluttonous demon" in the section title is not entirely unfounded. The agent will continue to accumulate messages until it eventually exceeds the context window (maximum token limit) the LLM can handle, effectively tearing itself to shreds... well, perhaps not quite - in reality, we would simply receive an error code from the provider's API.
 
-Of course, before our "demon" becomes overstuffed, it will also start to lose its wits. Without going into too much detail (as that’s a topic for another post), the more tokens we feed into it, the higher the probability that its responses will become less accurate. The collective wisdom of LLM users online has empirically determined that a 40% utilization of the context window is the "sweet spot". Beyond this point, people notice a progressive degradation in the quality of the responses (I recommend searching Google for phrases like `"context window" "40%" budget OR cap OR threshold LLM agent` if you’d like to learn more).
+Of course, before our "demon" becomes overstuffed, it will also start to lose its wits. Without going into too much detail (as that's a topic for another post), the more tokens we feed into it, the higher the probability that its responses will become less accurate. The collective wisdom of LLM users online has empirically determined that a 40% utilization of the context window is the "sweet spot". Beyond this point, people notice a progressive degradation in the quality of the responses (I recommend searching Google for phrases like `"context window" "40%" budget OR cap OR threshold LLM agent` if you'd like to learn more).
 
 :::aside Why did Python eat ~740 more tokens than Java?
 If you compare the two summary lines, you might notice something odd: same model, same two questions, same 5 calls, same 11 messages - yet Python shipped **5,094** prompt tokens while Java shipped **4,357** (about **17% more**). Two invisible serialization details are to blame:
@@ -558,14 +558,14 @@ If you compare the two summary lines, you might notice something odd: same model
 
 In a normal REST service, nobody cares about a few dozen extra spaces in a JSON payload. Inside an accumulating agent loop, **every stray space in a tool result stays in `messages` and gets rebilled on every turn that follows**. Passing `separators=(",", ":")` to `json.dumps()` is a free ~10-15% discount on JSON-heavy Python tools.
 
-_* this aside explanation was generated for you by Gemini 4 Carbon._
+_* This aside explanation was generated for you by Gemini 4 Carbon._
 :::
 
 ## Let the exorcism begin
 
-Hopefully, your imagination is already telling you that "with this kind of power, you can do anything" (for better or for worse). In the examples below, I’ll show you how you can play with context when working with an AI agent. I’m not exactly reinventing the wheel here; rather, I’ll highlight a few existing mechanisms that you’ve likely already encountered if you work with AI agents.
+Hopefully, your imagination is already telling you that "with this kind of power, you can do anything" (for better or for worse). In the examples below, I'll show you how we can play with context in practice. I'm not reinventing the wheel here; rather, I'll highlight a few existing mechanisms you've likely already run into if you work with AI agents.
 
-This, however, is my goal: I want you to walk away with a sense of agency and simplicity. An agent is not a magician, nor is it some advanced, sci-fi-style technology; in reality, it is just fairly simple code combined with a number of clever tricks for working with LLMs. I don’t mean to diminish the work of those who build these agents—I suspect that discovering some of these optimization methods required a great deal of experimentation and genuine creativity on their part. Nevertheless, the hype surrounding this technology has grown so immense that breaking these concepts down into their fundamental components gives me peace of mind and helps me sleep better, as I know it’s not beyond my grasp. Furthermore, by understanding the underlying principles of various techniques, we can make better use of the tools built upon them. So, even if you don’t plan on creating agents yourself, knowing how they likely function will certainly help you use them more effectively.
+This, however, is my goal: I want you to walk away with a sense of agency and simplicity. An agent is not a magician, nor is it some advanced, sci-fi-style technology; in reality, it is just fairly simple code combined with a number of clever tricks for working with LLMs. I don't mean to diminish the work of those who build these agents - I suspect that discovering some of these optimization methods required a great deal of experimentation and genuine creativity on their part. Nevertheless, the hype surrounding this technology has grown so immense that breaking these concepts down into their fundamental components gives me peace of mind and helps me sleep better, knowing none of it is beyond my grasp. Plus, understanding the principles behind these techniques helps us get more out of the tools built on top of them. Even if you don't plan on building agents yourself, knowing how they work under the hood will help you use them more effectively.
 
 ### Ephemeral tool invocations
 
@@ -688,7 +688,7 @@ void main() {
 
 :::
 
-Now when we run the agent the results might surprise us: the agent will still be able to answer the questions correctly, but the intermediate tool calls and their outputs will not clutter the context for subsequent turns.
+Now, when we run the agent, the results might surprise you: it still answers both questions accurately, while none of the intermediate tool calls or their bulky outputs linger in the context for subsequent turns:
 
 :::code-group {max-height=600px}
 
@@ -843,7 +843,7 @@ Notice that each scratchpad cleanup removed `4` messages - two `assistant -> too
 
 ### Rewinding context to a checkpoint
 
-Most advanced agents, in addition to having a context and the rules that govern it, also possess an internal state that - to a greater or lesser extent - assists them in their current tasks. This could take the form of an internal memory, such as a to-do list, from which the agent crosses off completed tasks one by one. Or it could be an operating mode flag (`plan` vs `edit`), a session permission allowlist, or a ledger of files the agent has already read (and their timestamps) so it doesn't blindly overwrite edits you just made in your IDE. Another feature that caught my interest (which I first encountered in GitHub Copilot) is the checkpoint mechanism, a simplified version of which we will now implement. 
+Most advanced agents, in addition to having a context and the rules that govern it, also possess an internal state that - to a greater or lesser extent - assists them in their current tasks. This could take the form of an internal memory, such as a to-do list, from which the agent crosses off completed tasks one by one. Or it could be an operating mode flag (`plan` vs `edit`), a session permission allowlist, or a ledger of files the agent has already read (and their timestamps) so it doesn't blindly overwrite edits you just made in your IDE. Another feature that caught my interest (which I first encountered in GitHub Copilot) is the checkpoint mechanism, a simplified version of which we will now implement:
 
 :::code-group
 
@@ -1332,27 +1332,27 @@ The logs pretty much speak for themselves, and they drive home a liberating trut
 :::aside Rewinding is prefix-cache friendly
 Take a closer look at `cached=1188` in the Python run log on `Call #4` (entering the noisy detour), `Call #7` (Branch B after the first rewind), and `Call #8` (Branch C after the second rewind). Unlike naive sliding-window eviction - which deletes old messages from the *front* of `messages`, shifts every token that follows, and busts the provider's prompt KV-cache on every turn - rewinding only chops off the *tail*. Because messages `[0..6]` at `checkpoint #1` never changed by a single token, every branch spawned from that checkpoint immediately reuses the exact same cached prefix on the provider's GPUs.
 
-_* this aside explanation was generated for you by Gemini 4 Carbon._
+_* This aside explanation was generated for you by Gemini 4 Carbon._
 :::
 
 ### The blessing of compaction
 
 :::aside The curse of perfect memory
-Once I understood how compaction works in AI agents, the first thing that instinctively came to mind was Borges’s short story "Funes the Memorious," which tells the tale of a young boy who gains an absolute memory after falling from a horse.
+Once I understood how compaction works in AI agents, the first thing that instinctively came to mind was Borges's short story "Funes the Memorious", which tells the tale of a young boy who gains an absolute memory after falling from a horse.
 
 Funes remembers every leaf on every tree he has ever seen, as well as every specific moment in which he saw each of those leaves. It takes him an entire day just to mentally reconstruct a single day from his past.
 
-This extraordinary gift, however, proves to be a curse. Funes loses almost all capacity for generalization. He cannot grasp why a dog seen in profile at 3:14 PM should bear the same name as a dog seen from the front at 3:15 PM—after all, they are two entirely different images.
+This extraordinary gift, however, proves to be a curse. Funes loses almost all capacity for generalization. He cannot grasp why a dog seen in profile at 3:14 PM should bear the same name as a dog seen from the front at 3:15 PM - after all, they are two entirely different images.
 
 As Borges writes:
-To think is to forget differences, to generalize, to create abstractions.
+> To think is to forget differences, to generalize, to create abstractions.
 
-Similar aberrations also occur in scenarios involving large LLM contexts. If a context window contains an excessive amount of detail, an LLM—instead of focusing on the task at hand—will become distracted by all the details occupying its "mind." Summarizing and generalizing what has already transpired provides, quite literally, a reprieve and creates space to focus on the here and now.
+Similar aberrations occur with oversized LLM contexts. When a context window is stuffed with excessive detail, an LLM - instead of focusing on the task at hand - gets distracted by everything occupying its "mind". Summarizing and generalizing what has already transpired provides, quite literally, a reprieve and creates space to focus on the here and now.
 :::
 
-The compaction mechanism is perhaps one of those I personally overuse in my daily work (though maybe I should manage my sessions more carefully). Especially when working on large tasks, once I reach a milestone and begin a new phase, I treat compaction as a "handoff" to the next phase of work. I wouldn't claim it always works perfectly, but it’s certainly fast and spares me from having to perform a context switch.
+The compaction mechanism is perhaps one I personally overuse in my daily work (though maybe I should manage my sessions more carefully). Especially on larger tasks, once I reach a milestone and start a new phase, I treat compaction as a "handoff" into the next stage of work. I wouldn't claim it always works perfectly, but it's fast and spares me a manual context switch.
 
-And how does it work under the hood? It couldn’t be simpler: it’s just a separate query to the LLM, asking it to summarize the entire conversation history. The resulting summary then replaces the original, detailed context, effectively condensing the information while preserving the essential points. This allows the agent to maintain a manageable context size without losing track of the overall narrative.
+And how does it work under the hood? It couldn't be simpler: it's just a separate request to the LLM asking it to summarize the conversation history so far. The resulting summary then replaces the bloated history, keeping the essential facts while freeing up space for the rest of the conversation:
 
 :::code-group
 
@@ -1432,7 +1432,7 @@ if __name__ == "__main__":
         print(f"\n>>> USER: {q}")
         print(f"\n<<< AGENT: {agent.ask(q)}")
 
-    # Manual `/compact` — distill bloated history into a single message
+    # Manual `/compact` - distill bloated history into a single message
     print("\n>>> MANUAL /compact TRIGGERED <<<")
     agent.compact()
 
@@ -1902,7 +1902,7 @@ It’s currently in transit to the local delivery depot via **UPS**. Tracking nu
 A handful of dry facts:
 
 - **~80% prompt compression in one stroke.** Right before `/compact`, our request had grown to `2,788` tokens in Python and `2,662` in Java (`15` and `19` accumulated messages); on the very next turn (`Call #9` / `Call #11`), we shipped just `529` / `530` prompt tokens and ended the whole session with `4` messages.
-- **Zero tool re-fetches (unlike Step 02's scratchpad).** Because compaction distills key facts (`ORD-102`, `FDX-99201445`, `EORI/NIP`, `ORD-103`'s date, `ORD-101`'s front-desk delivery) instead of blindly wiping tool history, the post-compaction manager summary is answered in a single LLM call with zero tool invocations. You don’t have to be a genius to notice that the quality of prompt compaction matters, and that a "one size fits all" approach unfortunately won’t always work.
+- **Zero tool re-fetches (unlike our ephemeral scratchpad earlier).** Because compaction distills key facts (`ORD-102`, `FDX-99201445`, `EORI/NIP`, `ORD-103`'s date, `ORD-101`'s front-desk delivery) instead of blindly wiping tool history, the post-compaction manager summary is answered in a single LLM call with zero tool invocations. You don't have to be a genius to notice that the quality of the compaction prompt matters, and that a "one size fits all" approach unfortunately won't always work.
 - **One extra LLM call, a cache reset, and lossy memory.** Compaction isn't free: it costs one summarization call up front, resets the prefix cache to `cached=0` on the first turn after replacing `messages[1:]`, and permanently drops any detail `COMPACT_PROMPT` didn't think was worth keeping.
 
 :::aside Why does `compact()` still pass `tools=TOOLS` when we forbid tool calls?
@@ -1920,7 +1920,7 @@ Put the **agent loop** from the [previous post](i-know-your-name-agent-loop.md) 
 If you've made it all the way to the end, hats off to you - it means scrolling through TikTok reels hasn't completely fried your attention span yet, and you are still capable of sustained focus. I encourage you to grab the [code examples from GitHub](https://github.com/dsinczak/damiansinczak.dev/tree/main/examples/and-his-name-is-agent-context) and run a few quick experiments of your own (even using your favorite coding agent to help): tweak `COMPACT_PROMPT`, stuff more noise into the order history, or combine checkpoints with an ephemeral scratchpad and watch what happens to the token counts. Sometimes, the outcomes can be quite surprising.
 
 :::aside An interesting fact, straight from Gemini
-Between late 2024 and mid-2025, Andrej Karpathy and Tobias Lütke (Shopify's CEO) publicly killed the buzzword "prompt engineering" and replaced it with "context engineering" for the exact reason your post proves: writing a clever static paragraph in messages[0] is maybe 5% of building an agent, while the other 95% is dynamic systems engineering - deciding what enters messages just-in-time (skills, RAG, tool outputs), what gets masked or evicted (scratchpad, rewind), and how state gets compressed (compaction) without busting the KV cache or blowing the 40% attention-rot budget!
+> "Between late 2024 and mid-2025, Andrej Karpathy and Tobias Lütke (Shopify's CEO) publicly killed the buzzword 'prompt engineering' and replaced it with 'context engineering' for the exact reason your post proves: writing a clever static paragraph in `messages[0]` is maybe 5% of building an agent, while the other 95% is dynamic systems engineering - deciding what enters `messages` just-in-time (skills, RAG, tool outputs), what gets masked or evicted (scratchpad, rewind), and how state gets compressed (compaction) without busting the KV cache or blowing the 40% attention-rot budget!"
 
 _* That note came straight from the `"Did you know?"` section my agent appends to every reply while we work together - one of my small ways of fighting AI-induced brain atrophy, which I described in my very first post: [AI-Induced skill atrophy](ai-skill-atrophy.md). And yes, as I admitted back then, it clutters my own agent's context a bit - now you know why I care so much about compacting it._
 :::

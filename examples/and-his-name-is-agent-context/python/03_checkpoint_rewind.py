@@ -101,22 +101,3 @@ if __name__ == "__main__":
 
     print_context(agent.messages, "Final context after branched turn")
     print_summary(agent.messages)
-
-
-# --- Experiment findings (03_checkpoint_rewind) ---
-#
-# 1. Checkpoints are just integer offsets:
-#    As long as earlier messages aren't mutated, `self.checkpoints` doesn't even need
-#    `copy.deepcopy(self.messages)` — storing `len(self.messages)` (`[('initial', 1),
-#    ('after_delay_check', 7), ('after_delivered_tangent', 13)]`) is enough.
-#
-# 2. Keeping agent state and context in sync:
-#    `rewind(cp_id)` truncates both `del self.messages[cutoff:]` and
-#    `del self.checkpoints[cp_id + 1:]`, dropping abandoned future checkpoints.
-#    Branch B immediately proves total amnesia of the 1,300-token ORD-101/ORD-104 tangent.
-#
-# 3. Tail truncation preserves prefix KV-caching:
-#    Notice `cached=1188` on Call #4 (Branch A), Call #7 (Branch B), AND Call #8 (Branch C).
-#    Unlike sliding-window eviction (which deletes from the front and busts the cache),
-#    rewinding chops the tail — so every branch spawned from checkpoint #1 reuses the
-#    exact same cached prefix `[0..6]`.

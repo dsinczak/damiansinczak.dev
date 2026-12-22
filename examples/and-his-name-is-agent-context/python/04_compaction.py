@@ -95,7 +95,7 @@ if __name__ == "__main__":
         print(f"\n>>> USER: {q}")
         print(f"\n<<< AGENT: {agent.ask(q)}")
 
-    # Manual `/compact` — distill bloated history into a single message
+    # Manual `/compact` - distill bloated history into a single message
     print("\n>>> MANUAL /compact TRIGGERED <<<")
     agent.compact()
 
@@ -111,31 +111,3 @@ if __name__ == "__main__":
 
     print_context(agent.messages, "Final context after compaction + follow-up")
     print_summary(agent.messages)
-
-
-# --- Experiment findings (04_compaction) ---
-#
-# 1. What compaction actually is:
-#    Just one extra LLM call with `[ *self.messages, {"role": "user", "content": COMPACT_PROMPT} ]`
-#    followed by a single slice assignment:
-#        `self.messages[1:] = [{"role": "assistant", "content": summary}]`
-#    Context drops from 15 messages (~2,700 tokens) -> 2 messages, and Call #9 runs at
-#    576 prompt tokens (-79%) with zero tool re-fetches while retaining all order IDs,
-#    AWBs, dates, and hold reasons across all 3 prior turns.
-#
-# 2. Side story — Cache-safe compaction (connects directly to Part 1's Harmony format):
-#    - Run 1 (omitted `tools=TOOLS`, figuring a plain-text summary doesn't need tool schemas):
-#      Call #8 returned `prompt_tokens=1882 (cached=0)`.
-#    - Run 2 (passed `tools=TOOLS, tool_choice="none"`):
-#      Call #8 still returned `prompt_tokens=2774 (cached=0)`!
-#    - Why both wiped out 2,600+ cached tokens:
-#      In OpenAI's hidden Harmony prompt template, `# Tools` and the `tool_choice` routing
-#      instruction live inside the top-level `system` / `developer` blocks *above*
-#      `messages[1..N]`. Changing either parameter mutates the prompt around token ~50 and
-#      invalidates the entire KV-cache — making `/compact` up to 4x more expensive than a
-#      normal turn on a large 100k-token session!
-#    - Run 3 (kept `tools=TOOLS, parallel_tool_calls=False` identical to `ask()` and simply
-#      wrote `"Do not call any tools"` in `COMPACT_PROMPT` at the tail):
-#      Call #8 jumped to `prompt_tokens=2777 (cached=2681)` — a 96.5% KV-cache hit!
-#      Claude Code's engineers call this "cache-safe forked compaction", proven here from
-#      first principles in 3 lines.
