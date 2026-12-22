@@ -548,6 +548,8 @@ Tracking number: **1Z999AA10123456784**
 
 Such a conversation can, of course, last much longer; a client might ask the agent about other orders and their specific details, or issue new tasks related to them. The agent itself might utilize a broader array of tools - perhaps via MCP - accessing skills, logs, or whatever else is necessary to address the client's needs. We cannot predict what might unfold, nor do we know what the client might request or what tools the agent might employ in response; however, we do know that every subsequent interaction adds another piece to the message history - a list that is sent to the LLM, over and over again, within a loop. Thus, the analogy to a "gluttonous demon" in the section title is not entirely unfounded. The agent will continue to accumulate messages until it eventually exceeds the context window (maximum token limit) the LLM can handle, effectively tearing itself to shreds... well, perhaps not quite - in reality, we would simply receive an error code from the provider's API.
 
+Of course, before our "demon" becomes overstuffed, it will also start to lose its wits. Without going into too much detail (as that’s a topic for another post), the more tokens we feed into it, the higher the probability that its responses will become less accurate. The collective wisdom of LLM users online has empirically determined that a 40% utilization of the context window is the "sweet spot." Beyond this point, people notice a progressive degradation in the quality of the responses (I recommend searching Google for phrases like `"context window" "40%" budget OR cap OR threshold LLM agent` if you’d like to learn more).
+
 :::aside Why did Python eat ~740 more tokens than Java?
 If you compare the two summary lines, you might notice something odd: same model, same two questions, same 5 calls, same 11 messages - yet Python shipped **5,094** prompt tokens while Java shipped **4,357** (about **17% more**). Two invisible serialization details are to blame:
 
@@ -558,3 +560,286 @@ In a normal REST service, nobody cares about a few dozen extra spaces in a JSON 
 
 _* this aside explanation was generated for you by Gemini 4 Carbon._
 :::
+
+## Let the exorcism begin
+
+Hopefully, your imagination is already telling you that "with this kind of power, you can do anything" (for better or for worse). In the examples below, I’ll show you how you can play with context when working with an AI agent. I’m not exactly reinventing the wheel here; rather, I’ll highlight a few existing mechanisms that you’ve likely already encountered if you work with AI agents.
+
+This, however, is my goal: I want you to walk away with a sense of agency and simplicity. An agent is not a magician, nor is it some advanced, sci-fi-style technology; in reality, it is just fairly simple code combined with a number of clever tricks for working with LLMs. I don’t mean to diminish the work of those who build these agents—I suspect that discovering some of these optimization methods required a great deal of experimentation and genuine creativity on their part. Nevertheless, the hype surrounding this technology has grown so immense that breaking these concepts down into their fundamental components gives me peace of mind and helps me sleep better, as I know it’s not beyond my grasp. Furthermore, by understanding the underlying principles of various techniques, we can make better use of the tools built upon them. So, even if you don’t plan on creating agents yourself, knowing how they likely function will certainly help you use them more effectively.
+
+### Ephemeral tool invocations
+
+When an agent invokes tools, it can generate a massive amount of data. Much of this data may actually be superfluous for the remainder of the conversation - or, worse, it could negatively impact the quality of the results we obtain. Given this, perhaps we don't need to feed entire JSON objects - which, as in our deliberately bloated example, can be enormous - into the LLM every single time. What we can do instead is treat tool activity within a single turn as a temporary scratchpad: let the LLM inspect the raw outputs while working out its answer, then delete both the tool-call requests and their results as soon as the final response is ready. Only the user's question and the agent's final answer survive into the next turn:
+
+:::code-group
+
+```python Python
+def run_agent_turn(messages: list[dict], user_input: str) -> str:
+    messages.append({"role": "user", "content": user_input})
+    scratchpad_start = len(messages)  # <-- mark right after user message
+
+    for _ in range(10):
+        response = client.chat.completions.parse(
+            model=MODEL,
+            messages=messages,
+            tools=TOOLS,
+            parallel_tool_calls=False,
+            reasoning_effort="none",
+        )
+        log_call(messages, response)
+
+        message = response.choices[0].message
+        messages.append(to_clean_dict(message))
+
+        if not message.tool_calls:
+            removed = len(messages) - 1 - scratchpad_start
+            del messages[scratchpad_start:-1]  # <-- drop intermediate tool calls & outputs
+            print(f"\n[scratchpad] deleted {removed} intermediate tool messages -> context now {len(messages)} messages")
+            return message.content or ""
+
+        for call in message.tool_calls:
+            result = call.function.parsed_arguments.execute()
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": result,
+            })
+
+    raise RuntimeError("Agent exceeded max iterations")
+
+
+if __name__ == "__main__":
+    context: list[dict] = [
+        {"role": "system", "content": "You are a concise order support assistant. Customer ID is CUST-42."}
+    ]
+
+    for question in [
+        "Which of my orders is delayed, and what is the exact reason?",
+        "And when is my USB-C Dock arriving?",
+    ]:
+        print(f"\n>>> USER: {question}")
+        answer = run_agent_turn(context, question)
+        print(f"\n<<< AGENT: {answer}")
+
+    print_context(context, "Final surviving context")
+    print_summary(context)
+```
+
+```java Java
+String runAgentTurn(OpenAIClient client, List<ChatCompletionMessageParam> messages, String userInput) {
+    messages.add(Helpers.userMessage(userInput));
+    int scratchpadStart = messages.size(); // <-- mark right after user message
+
+    for (int step = 0; step < 10; step++) {
+        var params = Orders.registerTools(ChatCompletionCreateParams.builder())
+                .model(MODEL)
+                .messages(messages)
+                .parallelToolCalls(false)
+                .reasoningEffort(ReasoningEffort.NONE)
+                .build();
+
+        var response = client.chat().completions().create(params);
+        Helpers.logCall(messages, response);
+
+        var message = response.choicesOrThrow().getFirst().messageOrThrow();
+        messages.add(Helpers.assistantMessage(message));
+
+        var toolCalls = message.toolCalls().orElse(List.of());
+        if (toolCalls.isEmpty()) {
+            // Idiomatic JDK in-place range removal: clear intermediate tool calls & outputs
+            var scratchpad = messages.subList(scratchpadStart, messages.size() - 1);
+            int removed = scratchpad.size();
+            scratchpad.clear();
+            IO.println("\n[scratchpad] cleared " + removed
+                    + " intermediate tool messages -> context now " + messages.size() + " messages");
+            return message.content().orElse("");
+        }
+
+        for (var call : toolCalls) {
+            String result = Orders.execute(call);
+            messages.add(Helpers.toolMessage(call.asFunction().idOrThrow(), result));
+        }
+    }
+
+    throw new IllegalStateException("Agent exceeded max iterations");
+}
+
+void main() {
+    var env = Dotenv.configure().directory("..").load();
+    OpenAIClient client = OpenAIOkHttpClient.builder()
+            .apiKey(env.get("OPENAI_API_KEY"))
+            .build();
+
+    var context = new ArrayList<ChatCompletionMessageParam>();
+    context.add(Helpers.systemMessage("You are a concise order support assistant. Customer ID is CUST-42."));
+
+    for (String question : List.of(
+            "Which of my orders is delayed, and what is the exact reason?",
+            "And when is my USB-C Dock arriving?")) {
+        IO.println("\n>>> USER: " + question);
+        String answer = runAgentTurn(client, context, question);
+        IO.println("\n<<< AGENT: " + answer);
+    }
+
+    Helpers.printContext(context, "Final surviving context");
+    Helpers.printSummary(context);
+}
+```
+
+:::
+
+Now when we run the agent the results might surprise us: the agent will still be able to answer the questions correctly, but the intermediate tool calls and their outputs will not clutter the context for subsequent turns.
+
+:::code-group {max-height=600px}
+
+```text Python agent run log
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=266 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=423 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(k8AdSP) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1191 (cached=0), completion_tokens=79 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(k8AdSP) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(4q3YF6) -> {"order_id": "ORD-102", "item": "27-inch Monitor", "status": "delayed", "carrier": {"name"...
+
+[scratchpad] deleted 4 intermediate tool messages -> context now 3 messages
+
+<<< AGENT: Your delayed order is:
+
+- **ORD-102 — 27-inch Monitor**
+- **Exact reason:** Customs placed it on hold because the **commercial invoice is missing the buyer’s tax ID (EORI/NIP)**.
+- **Location:** Leipzig-Customs-Gateway bonded warehouse
+- **Carrier:** FedEx Freight (AWB **FDX-99201445**)
+
+>>> USER: And when is my USB-C Dock arriving?
+
+=== LLM Call #4 | sending 4 messages | prompt_tokens=361 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+
+=== LLM Call #5 | sending 6 messages | prompt_tokens=518 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+  [4] assistant -> tool_calls([ListCustomerOrders])
+  [5] tool(urRWSE) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+
+=== LLM Call #6 | sending 8 messages | prompt_tokens=1194 (cached=0), completion_tokens=42 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+  [4] assistant -> tool_calls([ListCustomerOrders])
+  [5] tool(urRWSE) -> [{"order_id": "ORD-101", "item": "Mechanical Keyboard", "status": "delivered"}, {"order_id...
+  [6] assistant -> tool_calls([GetOrderHistory])
+  [7] tool(GWJ2YC) -> {"order_id": "ORD-103", "item": "USB-C Dock", "status": "shipped", "carrier": {"name": "UP...
+
+[scratchpad] deleted 4 intermediate tool messages -> context now 5 messages
+
+<<< AGENT: Your **USB-C Dock (ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s currently out for transfer to the local delivery depot via UPS.
+
+=== Final surviving context (5 messages) ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is:\n\n- **ORD-102 — 27-inch Monitor**\n- **Exact reason:** Customs placed...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+  [4] assistant: 'Your **USB-C Dock (ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s curren...'
+
+--- Summary: final list has 5 messages, and across 6 calls we shipped 3953 prompt tokens total. ---
+```
+
+```text Java agent run log
+>>> USER: Which of my orders is delayed, and what is the exact reason?
+
+=== LLM Call #1 | sending 2 messages | prompt_tokens=219 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+
+=== LLM Call #2 | sending 4 messages | prompt_tokens=347 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(Bwsn5h) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+
+=== LLM Call #3 | sending 6 messages | prompt_tokens=1013 (cached=0), completion_tokens=47 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant -> tool_calls([ListCustomerOrders])
+  [3] tool(Bwsn5h) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [4] assistant -> tool_calls([GetOrderHistory])
+  [5] tool(bfC2aV) -> {"orderId":"ORD-102","item":"27-inch Monitor","status":"delayed","carrier":{"name":"FedEx ...
+
+[scratchpad] cleared 4 intermediate tool messages -> context now 3 messages
+
+<<< AGENT: Your delayed order is **ORD-102 — 27-inch Monitor**.
+
+**Exact reason:** It is being held in customs because the **commercial invoice is missing the buyer’s tax ID (EORI/NIP)**.
+
+>>> USER: And when is my USB-C Dock arriving?
+
+=== LLM Call #4 | sending 4 messages | prompt_tokens=282 (cached=0), completion_tokens=22 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** It is being held...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+
+=== LLM Call #5 | sending 6 messages | prompt_tokens=410 (cached=0), completion_tokens=21 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** It is being held...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+  [4] assistant -> tool_calls([ListCustomerOrders])
+  [5] tool(7d3V0i) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+
+=== LLM Call #6 | sending 8 messages | prompt_tokens=992 (cached=0), completion_tokens=43 ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** It is being held...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+  [4] assistant -> tool_calls([ListCustomerOrders])
+  [5] tool(7d3V0i) -> [{"orderId":"ORD-101","item":"Mechanical Keyboard","status":"delivered"},{"orderId":"ORD-1...
+  [6] assistant -> tool_calls([GetOrderHistory])
+  [7] tool(exLqEM) -> {"orderId":"ORD-103","item":"USB-C Dock","status":"shipped","carrier":{"name":"UPS","awb":...
+
+[scratchpad] cleared 4 intermediate tool messages -> context now 5 messages
+
+<<< AGENT: Your **USB-C Dock (ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s currently out on a shuttle to the local delivery depot with UPS.
+
+=== Final surviving context (5 messages) ===
+  [0] system: 'You are a concise order support assistant. Customer ID is CUST-42.'
+  [1] user: 'Which of my orders is delayed, and what is the exact reason?'
+  [2] assistant: 'Your delayed order is **ORD-102 — 27-inch Monitor**.\n\n**Exact reason:** It is being held...'
+  [3] user: 'And when is my USB-C Dock arriving?'
+  [4] assistant: 'Your **USB-C Dock (ORD-103)** is scheduled to arrive on **December 23, 2026**. It’s curren...'
+
+--- Summary: final list has 5 messages, and across 6 calls we shipped 3263 prompt tokens total. ---
+```
+
+:::
+
+What we can easily observe here, just by comparing these logs against our first run, comes down to a few clear trade-offs:
+
+- **The surviving context stays lean (`11` messages down to `5`).** Once each turn finishes, only the `system` prompt, the `user` questions, and the final `assistant` replies remain - none of the bulky warehouse scan JSON carries over to clutter future turns.
+- **Turn 2 starts over 70% lighter, cutting total prompt tokens by ~22-25%.** Look at `Call #4`, where the second question begins: `361` tokens instead of `1,269` in Python (`282` vs `1,098` in Java), bringing the two-turn total down from `5,094` to `3,953` tokens in Python (`4,357` to `3,263` in Java) - savings that compound with every subsequent turn.
+- **Forgetting has a price (`6` LLM calls instead of `5`).** Because the agent wiped Turn 1's scratchpad, it only remembers what it said out loud in its first answer (`ORD-102`). When Turn 2 asks about the USB-C Dock, it no longer has the order list in context and spends one extra round-trip calling `ListCustomerOrders` again (`Call #5`) to rediscover `ORD-103`.
+
+:::aside Don't orphan your tool calls
+Notice that each scratchpad cleanup removed `4` messages - two `assistant -> tool_calls` requests **and** their two matching `tool` responses. Provider APIs (OpenAI, Anthropic, and friends) strictly validate message ordering and `tool_call_id` pairing on every single request. If you try to save tokens by deleting only the heavy `tool` JSON message while leaving the `assistant` tool call behind (or vice versa), the very next LLM call will blow up with an HTTP `400 Bad Request` (`"An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'"`). If you ever want the agent to remember *which* tool it called without paying for the massive payload, keep both messages in the list and overwrite the `tool` message's `content` with a tiny placeholder like `"[output omitted]"`.
+:::
+
+### Rewinding context to a checkpoint
+
