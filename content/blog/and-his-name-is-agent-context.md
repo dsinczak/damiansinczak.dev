@@ -1,7 +1,7 @@
 ---
 title: And his name is... agent context
 description: "Your agent knows nothing, then everything, and then too much. Let's explore context, compaction, and the art of forgetting."
-publishedAt: 2026-12-16
+publishedAt: 2026-12-22
 draft: false
 ---
 
@@ -9,7 +9,7 @@ This is another post in my series on "calling demons by their names" (you can fi
 
 ![I Am Complete](./and-his-name-is-agent-context/i-am-complete.gif)
 
-To put it somewhat crudely, an agent, in its simplest form, manages an ever-growing collection of messages (alongside its tool definitions) - including the system prompt, user input, LLM responses, and tool calls with their results - shuttled back and forth to the LLM provider within the agent's operational loop. On the other end, the provider flattens the whole request - using its own proprietary format (e.g. Harmony) - into a single sequence of tokens, which then undergoes inference. The agent receives the result and takes action based on both the content of that response and its own internal programming. And before the experts pounce on me - yes, this entire simplification is full of omissions and oversimplifications, but it serves to build a mental model that is easy to grasp and can later be expanded upon with further layers of abstraction.
+To put it somewhat crudely, an agent, in its simplest form, manages an ever-growing collection of messages (alongside its tool definitions) - including the system prompt, user input, LLM responses, and tool calls with their results - shuttled back and forth to the LLM provider within the agent's operational loop. On the other end, the provider flattens the whole request - using its own prompt format (Harmony, the open format of OpenAI's `gpt-oss` models, being the one we can actually peek into) - into a single sequence of tokens, which then undergoes inference. The agent receives the result and takes action based on both the content of that response and its own internal programming. And before the experts pounce on me - yes, this entire simplification is full of omissions and oversimplifications, but it serves to build a mental model that is easy to grasp and can later be expanded upon with further layers of abstraction.
 
 ```mermaid
 ---
@@ -24,7 +24,7 @@ flowchart LR
     end
 
     subgraph Provider["LLM provider"]
-        Format["<b>Proprietary format</b><br/>flatten into token sequence<br/>(e.g. Harmony)"]
+        Format["<b>Provider prompt format</b><br/>flatten into token sequence<br/>(e.g. Harmony)"]
         Inference["<b>Inference</b><br/>generate next response"]
         Format --> Inference
     end
@@ -556,7 +556,7 @@ If you compare the two summary lines, you might notice something odd: same model
 - **Tool schema metadata (`Call #1`: `266` vs `219` tokens).** Before a single tool even runs, Pydantic's JSON Schema generator emits extra metadata (like `"title"` fields on models and properties) that the Java SDK's Jackson generator leaves out. That is `+47` tokens on Call #1, paid on all 5 calls (`235` tokens total) just for having the tools registered.
 - **Whitespace in `json.dumps()` (`~500` tokens across Calls #2-#5).** Look at message `[3]` in both logs: Python's `json.dumps()` defaults to `separators=(", ", ": ")` (putting spaces after every comma and colon), whereas Jackson's `writeValueAsString()` emits compact JSON with zero whitespace.
 
-In a normal REST service, nobody cares about a few dozen extra spaces in a JSON payload. Inside an accumulating agent loop, **every stray space in a tool result stays in `messages` and gets rebilled on every turn that follows**. Passing `separators=(",", ":")` to `json.dumps()` is a free ~10-15% discount on JSON-heavy Python tools.
+In a normal REST service, nobody cares about a few dozen extra spaces in a JSON payload. Inside an accumulating agent loop, **every stray space in a tool result stays in `messages` and gets rebilled on every turn that follows**. Passing `separators=(",", ":")` to `json.dumps()` is a free discount on JSON-heavy Python tools.
 
 _* This aside explanation was generated for you by Gemini 4 Carbon._
 :::
@@ -1330,7 +1330,9 @@ Active checkpoints after rewind:  [Checkpoint[label=initial, messageIndex=1], Ch
 The logs pretty much speak for themselves, and they drive home a liberating truth: because the LLM is completely stateless, "time travel" requires zero cooperation from the model - we just slice our `messages` list back to index `7` (while trimming future entries from `checkpoints` so our internal state stays in sync). On `Call #7`, barely a second after reading the full delivery histories of `ORD-101` and `ORD-104`, the agent reports having inspected only `ORD-102`, and our final `11`-message context ends up looking as if neither the detour nor the test question ever happened. In day-to-day work with coding or research agents, rewinding is almost always smarter than arguing with a model that wandered down a dead end: instead of piling "no, undo that" prompts onto an already polluted context, you jump back to the last clean checkpoint and steer differently. Just keep one real-world catch in mind: slicing `messages` gives the model instant amnesia, **not** an undo button for the outside world - if a tool already edited files on disk or mutated a database during that discarded branch, your agent has to roll those side effects back separately.
 
 :::aside Rewinding is prefix-cache friendly
-Take a closer look at `cached=1188` in the Python run log on `Call #4` (entering the noisy detour), `Call #7` (Branch B after the first rewind), and `Call #8` (Branch C after the second rewind). Unlike naive sliding-window eviction - which deletes old messages from the *front* of `messages`, shifts every token that follows, and busts the provider's prompt KV-cache on every turn - rewinding only chops off the *tail*. Because messages `[0..6]` at `checkpoint #1` never changed by a single token, every branch spawned from that checkpoint immediately reuses the exact same cached prefix on the provider's GPUs.
+Take a closer look at `cached=1188` in the Python run log on `Call #4` (entering the noisy detour), `Call #7` (Branch B after the first rewind), and `Call #8` (Branch C after the second rewind). Unlike naive sliding-window eviction - which deletes old messages from the *front* of `messages`, shifts every token that follows, and busts the provider's prompt KV-cache on every turn - rewinding only chops off the *tail*. Because messages `[0..6]` at `checkpoint #1` never changed by a single token, every branch spawned from that checkpoint can reuse the exact same cached prefix on the provider's GPUs.
+
+Now look at the same calls in the Java log: `cached=0` on `Call #4`, `Call #7`, and `Call #8`. Same code, same model, same rewind - no cache. Prompt caching is best-effort, not a contract: only prompts of at least `1,024` tokens are eligible (Java's `Call #3` weighed `1,013`, so nothing got cached before entering the detour), requests are routed to machines by a hash of the prompt prefix, and cached entries are evicted after a few minutes of inactivity. Even with a stable prefix, a hit is never guaranteed - a cache-friendly layout is a precondition, not a promise.
 
 _* This aside explanation was generated for you by Gemini 4 Carbon._
 :::
@@ -1908,7 +1910,7 @@ A handful of dry facts:
 :::aside Why does `compact()` still pass `tools=TOOLS` when we forbid tool calls?
 Look closely at `compact()` in both snippets: even though `COMPACT_PROMPT` starts with `"Do not call any tools"`, we still pass `tools=TOOLS` and `parallel_tool_calls=False` - identical to `ask()` - instead of omitting `tools` or setting `tool_choice="none"`. Why?
 
-When I first built this example and omitted `tools=TOOLS` (figuring a plain-text summary didn't need tool schemas), the compaction call returned `cached=0`. Passing `tools=TOOLS` with `tool_choice="none"` *also* returned `cached=0`! Remember the hidden Harmony prompt format from [the previous post](i-know-your-name-agent-loop.md): tool definitions and `tool_choice` routing instructions are rendered inside the top-level `system` / `developer` header *above* `messages[1..N]`. Changing either parameter mutates the prompt and invalidates the entire KV-cache behind it - which on a 100k-token session makes `/compact` several times more expensive than a normal turn! Keeping the request parameters identical and simply appending `"Do not call any tools"` in `COMPACT_PROMPT` at the tail preserves the whole prefix, giving us `cached=2694` (`96.6%`) in Python and `cached=2558` (`96.1%`) in Java.
+When I first built this example and omitted `tools=TOOLS` (figuring a plain-text summary didn't need tool schemas), the compaction call returned `cached=0`. Passing `tools=TOOLS` with `tool_choice="none"` *also* returned `cached=0`! We can't see how `gpt-5.6-luna` renders its prompt, but the Harmony format from [the previous post](i-know-your-name-agent-loop.md) gives a strong hint: there, tool definitions live in the `developer` header *above* `messages[1..N]`, and it's a fair bet that `tool_choice` routing ends up somewhere up there too. OpenAI's prompt caching docs confirm at least the first part - the list of tools is part of the cached prefix. So changing either parameter most likely mutates the very top of the prompt and invalidates the entire KV-cache behind it - which on a 100k-token session makes `/compact` several times more expensive than a normal turn! Keeping the request parameters identical and simply appending `"Do not call any tools"` in `COMPACT_PROMPT` at the tail preserves the whole prefix, giving us `cached=2694` (`96.6%`) in Python and `cached=2558` (`96.1%`) in Java.
 :::
 
 ## Was the exorcism successful?
