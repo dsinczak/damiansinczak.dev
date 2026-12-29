@@ -308,6 +308,27 @@ The product requirements were still evolving, so architecture could not be separ
 This role was my first sustained experience of connecting product discovery, customer communication, architecture, documentation, and delivery. It taught me that a useful mobile application is shaped as much by the environment in which people use it as by the technology chosen to build it.
 :::
 
+## W dobrym stylu (“In Good Style”) Banquet Hall
+<!-- target: all; web: collapsed -->
+
+Icon: content/w_dobrym_stylu_logo.png
+Role: Co-manager, family business
+Period: January 2010 - March 2016
+
+- Co-ran an event venue with my wife alongside my engineering career, hosting hundreds of events for up to 180 guests over six years.
+- Shared full responsibility for the business, including employees, clients, suppliers, catering, decoration, and the property.
+- Sold our share in 2016; the venue still operates under the same name.
+
+:::detail target="web" web="collapsed" label="More info"
+We ran the business from a banquet hall in the town where we live. Instead of paying rent, we brought the property’s owner in as a partner and shared the profit. We hosted weddings, birthdays, christenings, funeral receptions, and other family occasions.
+
+These were events people would remember for years, and none of them could be postponed because we were not ready. That taught me to agree expectations early, plan for what might go wrong, and solve problems calmly while the guests are already in the room.
+
+Being responsible for clients, employees, and our own money also changed how I see the companies I work with. I pay closer attention to what a decision costs, who depends on it, and what the customer was actually promised.
+
+We sold our share in 2016. The venue still operates under the same name, which I consider the best review we ever received.
+:::
+
 ## Comarch
 <!-- target: all; web: expanded -->
 
